@@ -1,0 +1,766 @@
+import { BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, FrontSide, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, SRGBColorSpace, Sprite, SpriteMaterial, Vector3, type Object3D } from 'three';
+import { catchment, colorize, derive, hydrology, legendFor, streams, sunHours, type AnalysisKind, type Hydrology, type Legend } from './geo/analysis';
+import { autoInterval, buildContours, type Contour } from './geo/contours';
+import { DHMV_WCS, heightfieldFromGeoTiff, inFlanders, loadTerrarium, loadWcs, type WcsConfig } from './geo/elevation';
+import { Frame, fromLonLat, toLonLat } from './geo/frame';
+import { flatHeightfield, type Heightfield } from './geo/heightfield';
+import { loadOsm, pointInRing, type Building, type OsmData } from './data/osm';
+import { extensionOf, isSidecar, MODEL_EXTENSIONS, readModel } from './models/load';
+import { ModelItem } from './models/item';
+import { BuildingMesh, buildingsUnder } from './scene/buildings';
+import { Drape, THEMES, type DrapePart } from './scene/drape';
+import { RainFlow, SunPaths } from './scene/live';
+import { TreeMesh, plantTrees, type Tree } from './scene/trees';
+import { sunPosition } from './scene/sun';
+import { Viewer, type ViewKind } from './scene/viewer';
+import { defaultExtrude, defaultVector } from './services/capabilities';
+import { featureInfo, renderRaster } from './services/raster';
+import { looksLikeHeight, loadVector, numericAttributes, parseGeoJson, polygonsOf } from './services/vector';
+import type { Feature, LayerCandidate, LayerConfig } from './services/types';
+
+export interface Settings {
+  lon: number; lat: number; size: number;
+  elevation: 'auto' | 'terrarium' | 'wcs' | 'file' | 'flat'; detail: number; wcs: WcsConfig;
+  exaggeration: number; smoothing: number; contours: boolean; interval: number;
+  buildings: boolean; fallbackHeight: number; osm: boolean;
+  trees: boolean; analysis: AnalysisKind; analysisOpacity: number; streams: boolean; flood: boolean; floodLevel: number; explode: number; sunPaths: boolean;
+  theme: string; date: string; time: number; shadows: boolean; block: boolean;
+}
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+export const defaults = (): Settings => ({
+  lon: 3.2649, lat: 50.828, size: 1000, elevation: 'auto', detail: 513, wcs: { ...DHMV_WCS }, exaggeration: 1, smoothing: 1, contours: true, interval: 0,
+  buildings: true, fallbackHeight: 7, osm: true, trees: true, analysis: 'none', analysisOpacity: 0.85, streams: false, flood: false, floodLevel: 0, explode: 0, sunPaths: false, theme: 'maquette', date: `${today().slice(0, 4)}-06-21`, time: 15, shadows: true, block: true,
+});
+
+export interface LayerState {
+  config: LayerConfig; status: 'idle' | 'loading' | 'ready' | 'error'; message?: string;
+  raster?: HTMLCanvasElement; features?: Feature[]; fileFeatures?: Feature[]; attributes?: string[]; mesh?: BuildingMesh;
+}
+interface StoredFile { name: string; data: string }
+interface ProjectFile {
+  app: 'terreinmodel'; version: 1; settings: Settings; hidden: string[]; edits: Record<string, number>; layers: (LayerConfig & { features?: Feature[] })[];
+  models: { files: StoredFile[]; scale: number; up: 'y' | 'z'; offset: number; placement: 'ground' | 'absolute'; white: boolean; replaceBelow: boolean; lon: number; lat: number; rotation: number }[];
+}
+export interface Selection { type: 'building'; building: Building; source: string }
+export interface InfoResult { lon: number; lat: number; lambert: [number, number]; elevation: number; slope: number; layers: { title: string; text: string }[]; pending: boolean }
+
+const STORE = 'terreinmodel.v1';
+let layerCounter = 0;
+
+export class App {
+  settings: Settings = defaults();
+  layers: LayerState[] = [];
+  models: ModelItem[] = [];
+  osm: OsmData | null = null;
+  frame: Frame;
+  hf: Heightfield;
+  contours: Contour[] = [];
+  hidden = new Set<string>();
+  edits: Record<string, number> = {};
+  selection: Selection | null = null;
+  activeModel: ModelItem | null = null;
+  info: InfoResult | null = null;
+  mode: 'select' | 'place' = 'select';
+  ready = false;
+  busy = 0;
+  readonly viewer: Viewer;
+  private raw: Heightfield;
+  private elevationFile: { buffer: ArrayBuffer; name: string } | null = null;
+  private readonly files = new Map<string, File[]>();
+  private readonly osmMesh = new BuildingMesh('gebouwen');
+  private readonly drape: Drape;
+  trees: Tree[] = [];
+  private readonly treeMesh = new TreeMesh();
+  readonly rain = new RainFlow();
+  private readonly paths = new SunPaths();
+  private readonly plates = new Group();
+  private readonly cap = new Mesh(new BufferGeometry(), new MeshBasicMaterial({ color: '#b9ae9b', side: DoubleSide }));
+  private readonly flood = new Mesh(new PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new MeshStandardMaterial({ color: '#3f86ad', transparent: true, opacity: 0.6, roughness: 0.25, depthWrite: false }));
+  private hydro: Hydrology | null = null;
+  private overlay: { canvas: HTMLCanvasElement; legend: Legend } | null = null;
+  private overlayAbort = new AbortController();
+  basin: { mask: Uint8Array; area: number } | null = null;
+  section = 0;
+  playing = false;
+  private abort = new AbortController();
+  private infoAbort = new AbortController();
+  private readonly layerAborts = new Map<string, AbortController>();
+
+  constructor(container: HTMLElement, private readonly changed: () => void, readonly notify: (text: string, kind?: 'info' | 'error') => void) {
+    this.restore();
+    this.viewer = new Viewer(container);
+    this.drape = new Drape(Math.min(4096, this.viewer.renderer.capabilities.maxTextureSize));
+    this.frame = new Frame(this.settings.lon, this.settings.lat, this.settings.size);
+    this.raw = this.hf = flatHeightfield(this.settings.size);
+    this.viewer.content.add(this.osmMesh.mesh, this.treeMesh.mesh);
+    this.cap.visible = this.flood.visible = false;
+    this.cap.name = 'snedevlak'; this.flood.name = 'waterpeil';
+    this.viewer.scene.add(this.plates, this.rain.lines, this.paths.group, this.cap, this.flood);
+    this.viewer.onTick = (dt) => this.tick(dt);
+    this.viewer.onClick = (e) => void this.click(e);
+    this.viewer.gizmo.addEventListener('objectChange', () => { if (this.activeModel) this.settle(this.activeModel); });
+    this.viewer.gizmo.addEventListener('mouseUp', () => { this.rebuildBuildings(); this.changed(); });
+  }
+
+  // Gebied en terrein -------------------------------------------------------
+
+  async generate(): Promise<void> {
+    this.abort.abort();
+    this.abort = new AbortController();
+    const { signal } = this.abort;
+    const s = this.settings;
+    const previous = this.frame;
+    this.frame = new Frame(s.lon, s.lat, s.size);
+    const moved = previous.lon !== s.lon || previous.lat !== s.lat || previous.size !== s.size;
+    if (moved) {
+      // Opgeladen gebouwen blijven op hun geografische plek staan.
+      for (const m of this.models) { const [lon, lat] = previous.toLonLat(m.object.position.x, m.object.position.z); const [x, z] = this.frame.toScene(lon, lat); m.object.position.x = x; m.object.position.z = z; }
+      this.osm = null; this.trees = []; this.selection = null; this.info = null; this.basin = null;
+      for (const l of this.layers) { l.raster = undefined; l.features = undefined; this.dropMesh(l); }
+    }
+    this.save();
+    this.busy++; this.changed();
+    const elevation = this.loadElevation(signal).then((hf) => { this.raw = hf; }).catch((e) => {
+      if (signal.aborted) return;
+      this.raw = flatHeightfield(s.size);
+      this.notify(`Hoogtedata: ${message(e)} Het terrein is vlak weergegeven.`, 'error');
+    }).then(() => { if (!signal.aborted) { this.ready = true; this.rebuildTerrain(); if (moved || !this.framed) { this.viewer.frameArea(s.size, this.height); this.framed = true; } } });
+    const osm = s.osm || s.buildings || s.trees
+      ? loadOsm(this.frame, s.fallbackHeight, signal).then((d) => { if (!signal.aborted) { this.osm = d; this.trees = plantTrees(d, s.size / 2); } }).catch((e) => { if (!signal.aborted) this.notify(`OpenStreetMap: ${message(e)}`, 'error'); })
+      : Promise.resolve();
+    await Promise.all([elevation, osm.then(async () => { await elevation; if (!signal.aborted) { this.rebuildBuildings(); this.paint(); } }), ...this.layers.map((l) => this.loadLayer(l))]);
+    this.busy--;
+    if (!signal.aborted) { this.paint(); this.changed(); } else this.changed();
+  }
+  private framed = false;
+  get height(): number { return (this.hf.max - this.hf.min) * this.settings.exaggeration; }
+
+  private loadElevation(signal: AbortSignal): Promise<Heightfield> {
+    const s = this.settings;
+    if (s.elevation === 'auto') {
+      if (!inFlanders(s.lon, s.lat)) return loadTerrarium(this.frame, s.detail, signal);
+      // De omhullende van Vlaanderen dekt ook een stuk buurland: val daar terug op de wereldwijde bron.
+      return loadWcs({ ...DHMV_WCS }, this.frame, s.detail, signal).catch((e) => {
+        if (signal.aborted) throw e;
+        this.notify(`Hoogtemodel Vlaanderen: ${message(e)} De app gebruikt de grovere wereldwijde hoogtedata.`);
+        return loadTerrarium(this.frame, s.detail, signal);
+      });
+    }
+    if (s.elevation === 'flat') return Promise.resolve(flatHeightfield(s.size));
+    if (s.elevation === 'wcs') return loadWcs(s.wcs, this.frame, this.settings.detail, signal);
+    if (s.elevation === 'file') {
+      if (!this.elevationFile) return Promise.reject(new Error('Laad eerst een GeoTIFF op.'));
+      return heightfieldFromGeoTiff(this.elevationFile.buffer.slice(0), this.frame, this.settings.detail, this.elevationFile.name, 'EPSG:31370');
+    }
+    return loadTerrarium(this.frame, this.settings.detail, signal);
+  }
+
+  async setElevation(source: Settings['elevation']): Promise<void> {
+    this.settings.elevation = source; this.save();
+    if (!this.ready) { this.changed(); return; }
+    this.busy++; this.changed();
+    const { signal } = this.abort;
+    try { this.raw = await this.loadElevation(signal); if (!signal.aborted) this.rebuildTerrain(); }
+    catch (e) { if (!signal.aborted) this.notify(`Hoogtedata: ${message(e)}`, 'error'); }
+    finally { this.busy--; this.changed(); }
+  }
+
+  get interval(): number { return this.settings.interval || autoInterval(this.hf.max - this.hf.min); }
+
+  rebuildTerrain(): void {
+    const s = this.settings;
+    this.hf = s.smoothing ? this.raw.smoothed(s.smoothing) : this.raw;
+    this.contours = buildContours(this.hf, this.interval);
+    this.viewer.terrain.update(this.hf, s.exaggeration);
+    this.hydro = null; this.basin = null;
+    if (this.rain.running) this.rain.start(this.hf, this.hydrology, this.groundY);
+    if (!s.floodLevel || s.floodLevel < this.hf.min || s.floodLevel > this.hf.max) s.floodLevel = +(this.hf.min + (this.hf.max - this.hf.min) * 0.15).toFixed(1);
+    this.updateFlood();
+    void this.updateAnalysis();
+    for (const m of this.models) this.settle(m);
+    this.rebuildBuildings();
+    for (const l of this.layers) this.rebuildExtrusion(l);
+    this.paint();
+    this.updateSun();
+  }
+  updateContours(): void { this.contours = buildContours(this.hf, this.interval); this.paint(); this.save(); }
+
+  // Gebouwen ----------------------------------------------------------------
+
+  private groundY = (x: number, z: number) => this.viewer.terrain.y(x, z);
+  private absoluteY = (e: number) => (e - this.hf.min) * this.settings.exaggeration;
+
+  visibleBuildings(): Building[] {
+    if (!this.osm || !this.settings.buildings) return [];
+    const replaced = this.replaced(this.osm.buildings);
+    return this.osm.buildings.filter((b) => !this.hidden.has(b.id) && !replaced.has(b.id)).map((b) => (this.edits[b.id] ? { ...b, height: this.edits[b.id], estimated: false } : b));
+  }
+  private replaced(list: Building[]): Set<string> {
+    const out = new Set<string>();
+    for (const m of this.models) if (m.replaceBelow && m.object.visible) for (const id of buildingsUnder(list, m.footprint())) out.add(id);
+    return out;
+  }
+  rebuildBuildings(): void {
+    if (!this.ready) return;
+    const color = THEMES[this.settings.theme].building;
+    this.osmMesh.update(this.visibleBuildings(), this.groundY, this.absoluteY, color, this.selection?.building.id ?? null);
+    for (const l of this.layers) if (l.mesh) this.rebuildExtrusion(l);
+    const prints = this.models.filter((m) => m.replaceBelow).map((m) => m.footprint());
+    this.treeMesh.update(this.settings.trees ? this.trees.filter((t) => !prints.some((f) => pointInRing(t.x, t.z, f))) : [], this.groundY, THEMES[this.settings.theme].tree);
+    this.lift();
+    this.viewer.invalidate();
+  }
+  hideSelected(): void { if (this.selection) { this.hidden.add(this.selection.building.id); this.selection = null; this.rebuildBuildings(); this.changed(); } }
+  restoreHidden(): void { this.hidden.clear(); this.rebuildBuildings(); this.changed(); }
+  setHeight(value: number): void { if (this.selection && value > 0) { this.edits[this.selection.building.id] = value; this.selection.building = { ...this.selection.building, height: value, estimated: false }; this.rebuildBuildings(); } }
+
+  // Opgeladen bestanden ------------------------------------------------------
+
+  async addFiles(input: File[]): Promise<void> {
+    if (!this.ready) { this.notify('Maak eerst een 3D-model van een gebied; daarna kan je bestanden toevoegen.', 'error'); return; }
+    const sidecars = input.filter((f) => isSidecar(f.name));
+    const mains = input.filter((f) => !isSidecar(f.name));
+    if (!mains.length) { this.notify('Kies ook het modelbestand zelf, samen met de texturen of het mtl-bestand.', 'error'); return; }
+    this.busy++; this.changed();
+    for (const f of mains) {
+      const ext = extensionOf(f.name);
+      try {
+        if (f.size > 400e6) throw new Error('bestand is groter dan 400 MB.');
+        if (ext === 'tif' || ext === 'tiff') { this.elevationFile = { buffer: await f.arrayBuffer(), name: f.name }; await this.setElevation('file'); }
+        else if (ext === 'geojson' || ext === 'zip') await this.addVectorFile(f);
+        else if (ext === 'json' && !(await f.slice(0, 4000).text()).includes('CityJSON')) await this.addVectorFile(f);
+        else if (MODEL_EXTENSIONS.includes(ext)) await this.addModel(f, sidecars);
+        else throw new Error(ext === 'skp' || ext === 'dwg' || ext === 'rvt' ? `.${ext} kan niet in de browser gelezen worden. Exporteer naar GLB, IFC, DAE of OBJ.` : `het formaat .${ext} wordt niet ondersteund.`);
+      } catch (e) { console.error(e); this.notify(`${f.name}: ${message(e)}`, 'error'); }
+    }
+    this.busy--; this.changed();
+  }
+
+  private async addModel(file: File, sidecars: File[]): Promise<ModelItem> {
+    const item = new ModelItem(await readModel(file, sidecars));
+    this.files.set(item.id, [file, ...sidecars]);
+    this.models.push(item);
+    this.viewer.content.add(item.object);
+    if (!this.placeByReference(item)) {
+      const t = this.viewer.controls.target, h = this.frame.half * 0.95;
+      item.object.position.set(Math.max(-h, Math.min(h, t.x)), 0, Math.max(-h, Math.min(h, t.z)));
+    }
+    for (const w of item.warnings) this.notify(`${item.name}: ${w}`);
+    this.settle(item);
+    this.activate(item);
+    this.rebuildBuildings();
+    return item;
+  }
+
+  /** Zet een gegeorefereerd model op zijn plek; geeft false terug als het buiten het gebied ligt. */
+  placeByReference(item: ModelItem): boolean {
+    const g = item.georef;
+    if (!g) return false;
+    const [x, z] = this.frame.crsToScene(g.crs, g.x, g.y);
+    if (Math.abs(x) > this.frame.half || Math.abs(z) > this.frame.half) {
+      this.notify(`${item.name} heeft coördinaten buiten dit gebied. Gebruik "Ga naar locatie" om het gebied te verplaatsen.`);
+      return false;
+    }
+    item.object.position.x = x; item.object.position.z = z;
+    item.object.rotation.y = this.frame.gridRotation(g.crs) + g.rotation;
+    this.settle(item);
+    return true;
+  }
+  async goToModel(item: ModelItem): Promise<void> {
+    if (!item.georef) return;
+    const [lon, lat] = toLonLat(item.georef.crs, item.georef.x, item.georef.y);
+    Object.assign(this.settings, { lon, lat });
+    await this.generate();
+    this.placeByReference(item); this.rebuildBuildings(); this.changed();
+  }
+  /** Zet het model op het maaiveld (laagste punt onder het grondvlak) of op zijn absolute hoogte. */
+  settle(item: ModelItem): void {
+    const p = item.object.position;
+    let y: number;
+    if (item.placement === 'absolute' && item.georef) y = this.absoluteY(item.georef.base);
+    else y = Math.min(this.groundY(p.x, p.z), ...item.footprint().map(([x, z]) => this.groundY(x, z)));
+    p.y = y + item.offset + this.builtLift;
+    item.object.updateMatrixWorld(true);
+    this.viewer.invalidate();
+  }
+  activate(item: ModelItem | null): void {
+    this.activeModel = item;
+    this.selection = null;
+    if (item) { this.viewer.gizmo.attach(item.object); this.setGizmo('translate'); } else { this.viewer.gizmo.detach(); this.mode = 'select'; }
+    this.viewer.invalidate(); this.changed();
+  }
+  setGizmo(mode: 'translate' | 'rotate'): void {
+    const g = this.viewer.gizmo;
+    g.setMode(mode);
+    g.showX = g.showZ = mode === 'translate'; g.showY = mode === 'rotate';
+    this.viewer.invalidate();
+  }
+  removeModel(item: ModelItem): void {
+    if (this.activeModel === item) this.activate(null);
+    this.viewer.content.remove(item.object);
+    item.dispose(); this.files.delete(item.id);
+    this.models = this.models.filter((m) => m !== item);
+    this.rebuildBuildings(); this.changed();
+  }
+
+  private async addVectorFile(file: File): Promise<void> {
+    let features: Feature[];
+    if (extensionOf(file.name) === 'zip') {
+      const { default: shp } = await import('shpjs');
+      const result = await shp(await file.arrayBuffer());
+      features = ([] as unknown[]).concat(result).flatMap((c) => parseGeoJson(c as Parameters<typeof parseGeoJson>[0], this.frame, 'EPSG:31370'));
+    } else features = parseGeoJson(JSON.parse(await file.text()), this.frame);
+    if (!features.length) throw new Error('geen objecten gevonden.');
+    const l = this.push({ id: '', kind: 'file', title: file.name, url: '', name: file.name, visible: true, opacity: 1, vector: defaultVector(), extrude: defaultExtrude() });
+    l.fileFeatures = features;
+    await this.loadLayer(l);
+  }
+
+  // Kaartlagen --------------------------------------------------------------
+
+  private push(config: LayerConfig): LayerState {
+    config.id = `l${Date.now().toString(36)}${++layerCounter}`;
+    this.layers.push({ config, status: 'idle' });
+    // Via de lijst teruggeven, zodat iedereen met hetzelfde object werkt.
+    return this.layers[this.layers.length - 1];
+  }
+  async addLayer(c: LayerCandidate): Promise<void> {
+    const l = this.push({ ...structuredClone(c.config), id: '', visible: true, opacity: 1 });
+    this.save();
+    if (this.ready) await this.loadLayer(l); else this.changed();
+  }
+  async loadLayer(l: LayerState): Promise<void> {
+    this.layerAborts.get(l.config.id)?.abort();
+    const abort = new AbortController();
+    this.layerAborts.set(l.config.id, abort);
+    const frame = this.frame;
+    l.status = 'loading'; l.message = undefined; this.changed();
+    try {
+      if (l.config.vector) {
+        const result = l.fileFeatures ? { features: clip(l.fileFeatures, frame), truncated: false } : await loadVector(l.config, frame, abort.signal);
+        if (abort.signal.aborted || frame !== this.frame) return;
+        l.features = result.features;
+        l.attributes = numericAttributes(result.features);
+        const x = l.config.extrude;
+        if (x && !x.attribute) { const guess = l.attributes.find(looksLikeHeight); if (guess) { x.attribute = guess; x.enabled = true; } }
+        l.message = `${result.features.length} objecten${result.truncated ? ' (maximum bereikt, neem een kleiner gebied)' : ''}`;
+        this.rebuildExtrusion(l);
+      } else {
+        const raster = await renderRaster(l.config, frame, Math.min(this.drape.size, 2048), abort.signal);
+        if (abort.signal.aborted || frame !== this.frame) return;
+        l.raster = raster;
+      }
+      l.status = 'ready';
+    } catch (e) {
+      if (abort.signal.aborted) return;
+      l.status = 'error'; l.message = message(e);
+    }
+    this.paint(); this.changed();
+  }
+  removeLayer(l: LayerState): void {
+    this.layerAborts.get(l.config.id)?.abort();
+    this.dropMesh(l);
+    this.layers = this.layers.filter((x) => x !== l);
+    this.paint(); this.save(); this.changed();
+  }
+  moveLayer(l: LayerState, delta: number): void {
+    const i = this.layers.indexOf(l), j = i + delta;
+    if (j < 0 || j >= this.layers.length) return;
+    this.layers.splice(i, 1); this.layers.splice(j, 0, l);
+    this.paint(); this.save(); this.changed();
+  }
+  private dropMesh(l: LayerState): void { if (l.mesh) { this.viewer.content.remove(l.mesh.mesh); l.mesh.dispose(); l.mesh = undefined; } }
+
+  rebuildExtrusion(l: LayerState): void {
+    const x = l.config.extrude;
+    if (!x?.enabled || !l.config.visible || !l.features) { this.dropMesh(l); this.viewer.invalidate(); return; }
+    const buildings: Building[] = [];
+    l.features.forEach((f, i) => {
+      const polygons = polygonsOf(f.geometry).map((rings) => rings.map((r) => {
+        const pts = r.map(([lon, lat]) => this.frame.toScene(lon, lat));
+        const [a, b] = [pts[0], pts[pts.length - 1]];
+        return pts.length > 1 && a[0] === b[0] && a[1] === b[1] ? pts.slice(0, -1) : pts;
+      }).filter((r) => r.length > 2)).filter((r) => r.length);
+      if (!polygons.length) return;
+      const value = x.attribute ? Number(f.properties[x.attribute]) : NaN;
+      const valid = Number.isFinite(value) && f.properties[x.attribute] !== null && value > 0;
+      const id = `${l.config.id}/${f.id ?? i}`;
+      buildings.push({
+        id, name: String(f.properties.name ?? f.properties.naam ?? f.id ?? `Object ${i + 1}`), polygons, minHeight: 0, properties: f.properties,
+        height: this.edits[id] ?? (valid && x.mode === 'relative' ? value : x.fallback), estimated: !valid && !this.edits[id],
+        absoluteTop: valid && x.mode === 'absolute' && !this.edits[id] ? value : undefined,
+      });
+    });
+    if (!l.mesh) { l.mesh = new BuildingMesh(l.config.title); this.viewer.content.add(l.mesh.mesh); }
+    const replaced = this.replaced(buildings);
+    l.mesh.update(buildings.filter((b) => !this.hidden.has(b.id) && !replaced.has(b.id)), this.groundY, this.absoluteY, THEMES[this.settings.theme].building, this.selection?.building.id ?? null);
+    this.viewer.invalidate();
+  }
+
+  // Beeld -------------------------------------------------------------------
+
+  private parts(): DrapePart[] {
+    const s = this.settings;
+    const overlays = [];
+    if (this.overlay) overlays.push({ title: this.overlay.legend.title, canvas: this.overlay.canvas, opacity: s.analysisOpacity, smooth: s.analysis !== 'aspect' });
+    if (this.basin) overlays.push({ title: 'Afstroomgebied', canvas: maskCanvas(this.basin.mask, this.hf.n), opacity: 0.55, smooth: true });
+    const parts = this.drape.parts({ frame: this.frame, hf: this.hf, theme: THEMES[s.theme], osm: this.osm, showOsm: s.osm, contours: s.contours ? this.contours : null, layers: this.layers, overlays });
+    if (s.streams) {
+      const lines = this.streamLines();
+      parts.push({ title: 'Afstroomlijnen', draw: (ctx) => {
+        const k = ctx.canvas.width / this.frame.size;
+        ctx.strokeStyle = '#2f7fae'; ctx.lineCap = ctx.lineJoin = 'round';
+        for (const l of lines) {
+          ctx.lineWidth = Math.min(0.006, 0.0008 + 0.0012 * Math.log10(l.area / this.streamThreshold + 1)) * ctx.canvas.width;
+          ctx.beginPath(); l.points.forEach(([x, z], i) => (i ? ctx.lineTo((x + this.frame.half) * k, (z + this.frame.half) * k) : ctx.moveTo((x + this.frame.half) * k, (z + this.frame.half) * k))); ctx.stroke();
+        }
+      } });
+    }
+    return parts;
+  }
+  paint(): void {
+    if (!this.ready) return;
+    const theme = THEMES[this.settings.theme];
+    const parts = this.parts();
+    const exploded = this.settings.explode > 0;
+    this.drape.paint(exploded ? parts.slice(0, 1) : parts);
+    this.viewer.terrain.setTexture(this.drape.canvas, this.viewer.renderer.capabilities.getMaxAnisotropy());
+    this.viewer.terrain.block.material.color.set(theme.block);
+    this.viewer.terrain.block.visible = this.settings.block;
+    this.viewer.setBackground(theme.background);
+    this.buildPlates(exploded ? parts.slice(1) : []);
+    this.viewer.invalidate();
+  }
+
+  /** Lagen uit elkaar: elke laag op een eigen plaat, met de bebouwing bovenaan. */
+  private buildPlates(parts: DrapePart[]): void {
+    for (const c of [...this.plates.children] as (Mesh | Sprite)[]) { const m = c.material as MeshBasicMaterial; m.map?.dispose(); m.dispose(); this.plates.remove(c); }
+    const gap = this.plateGap;
+    const label = (title: string, y: number) => {
+      const sprite = textSprite(title, this.settings.theme === 'nacht' ? '#e8ecec' : '#2b2f2c', this.settings.size * 0.035);
+      sprite.position.set(-this.frame.half * 1.04, y, this.frame.half * 1.04);
+      this.plates.add(sprite);
+    };
+    parts.forEach((p, i) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 1536;
+      p.draw(canvas.getContext('2d')!);
+      const map = new CanvasTexture(canvas); map.colorSpace = SRGBColorSpace; map.anisotropy = 8;
+      const mesh = new Mesh(this.viewer.terrain.surface.geometry, new MeshBasicMaterial({ map, transparent: true, side: DoubleSide, depthWrite: false }));
+      mesh.position.y = (i + 1) * gap; mesh.renderOrder = i + 1;
+      this.plates.add(mesh);
+      label(p.title, (i + 1) * gap);
+    });
+    if (parts.length) { label('Terrein', 0); if (this.osmMesh.ranges.length || this.models.length) label('Bebouwing en bomen', (parts.length + 1) * gap); }
+    this.builtLift = parts.length ? (parts.length + 1) * gap : 0;
+    this.lift();
+    for (const m of this.models) this.settle(m);
+  }
+  private builtLift = 0;
+  private get plateGap(): number { return this.settings.explode * this.settings.size * 0.12 + (this.settings.explode ? this.height * 0.5 : 0); }
+  private lift(): void { for (const m of [this.osmMesh.mesh, this.treeMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : []))]) m.position.y = this.builtLift; }
+
+  // Analyse -----------------------------------------------------------------
+
+  get hydrology(): Hydrology { return (this.hydro ??= hydrology(this.hf)); }
+  get legend(): Legend | null { return this.overlay?.legend ?? null; }
+  get streamThreshold(): number { return Math.max(2000, (this.settings.size ** 2) / 250); }
+  streamLines(): ReturnType<typeof streams> { return streams(this.hf, this.hydrology, this.streamThreshold); }
+
+  async updateAnalysis(): Promise<void> {
+    this.overlayAbort.abort();
+    this.overlayAbort = new AbortController();
+    const { signal } = this.overlayAbort;
+    const kind = this.settings.analysis;
+    if (!this.ready || kind === 'none') { this.overlay = null; this.paint(); this.changed(); return; }
+    let n = this.hf.n, values: Float32Array;
+    if (kind === 'sun') {
+      this.busy++; this.changed();
+      try { ({ n, values } = await this.computeSun(signal)); } catch (e) { if (!signal.aborted) this.notify(message(e), 'error'); return; } finally { this.busy--; this.changed(); }
+      if (signal.aborted) return;
+    } else values = derive(this.hf, kind, this.hydrology);
+    const legend = legendFor(kind, values);
+    this.overlay = { legend, canvas: colorize(values, n, legend, kind) };
+    this.paint(); this.changed();
+  }
+
+  /** Bovenkant van terrein, gebouwen en eigen modellen op een raster, in echte hoogtes. */
+  private computeSun(signal: AbortSignal): Promise<{ n: number; values: Float32Array }> {
+    const n = Math.min(257, this.hf.n), size = this.settings.size, step = size / (n - 1);
+    const eye = new Float32Array(n * n);
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) eye[j * n + i] = this.hf.sample(i * step - size / 2, j * step - size / 2);
+    const surface = eye.slice();
+    const v = new Vector3();
+    for (const mesh of [this.osmMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : [])), ...this.models.filter((m) => m.object.visible).flatMap((m) => m.meshes)]) {
+      mesh.updateWorldMatrix(true, false);
+      const pos = mesh.geometry.getAttribute('position'), idx = mesh.geometry.index;
+      const count = idx?.count ?? pos.count;
+      const P = new Float64Array(9);
+      for (let t = 0; t + 2 < count; t += 3) {
+        for (let c = 0; c < 3; c++) { v.fromBufferAttribute(pos, idx ? idx.getX(t + c) : t + c).applyMatrix4(mesh.matrixWorld); P[c * 3] = (v.x + size / 2) / step; P[c * 3 + 1] = v.y - this.builtLift; P[c * 3 + 2] = (v.z + size / 2) / step; }
+        const den = (P[5] - P[8]) * (P[0] - P[6]) + (P[6] - P[3]) * (P[2] - P[8]);
+        if (Math.abs(den) < 1e-9) continue;
+        const i0 = Math.max(0, Math.ceil(Math.min(P[0], P[3], P[6]))), i1 = Math.min(n - 1, Math.floor(Math.max(P[0], P[3], P[6])));
+        const j0 = Math.max(0, Math.ceil(Math.min(P[2], P[5], P[8]))), j1 = Math.min(n - 1, Math.floor(Math.max(P[2], P[5], P[8])));
+        for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+          const a = ((P[5] - P[8]) * (i - P[6]) + (P[6] - P[3]) * (j - P[8])) / den, b = ((P[8] - P[2]) * (i - P[6]) + (P[0] - P[6]) * (j - P[8])) / den, c = 1 - a - b;
+          if (a < -1e-6 || b < -1e-6 || c < -1e-6) continue;
+          const k = j * n + i, h = a * P[1] + b * P[4] + c * P[7] - (eye[k] - this.hf.min) * this.settings.exaggeration + eye[k];
+          if (h > surface[k]) surface[k] = h;
+        }
+      }
+    }
+    const [y, m, d] = this.settings.date.split('-').map(Number);
+    const positions = Array.from({ length: 48 }, (_, i) => ({ ...sunPosition(new Date(Date.UTC(y, m - 1, d, 0, i * 30 + 15) - (this.frame.lon / 15) * 3600000), this.frame.lon, this.frame.lat), hours: 0.5 }));
+    return sunHours(n, size, surface, eye, positions, signal).then((values) => ({ n, values }));
+  }
+
+  showBasin(): void {
+    if (!this.info) return;
+    const [x, z] = this.frame.toScene(this.info.lon, this.info.lat);
+    this.basin = catchment(this.hf, this.hydrology, x, z);
+    this.paint(); this.changed();
+  }
+  clearBasin(): void { this.basin = null; this.paint(); this.changed(); }
+
+  updateFlood(): void {
+    const s = this.settings;
+    this.flood.visible = s.flood && this.ready;
+    this.flood.scale.set(s.size, 1, s.size);
+    this.flood.position.y = this.absoluteY(s.floodLevel);
+    this.viewer.invalidate();
+  }
+  /** Eenvoudige peilvergelijking: alles onder het peil telt als overstroomd, ook zonder verbinding met water. */
+  floodStats(): { share: number; buildings: number } {
+    const level = this.settings.floodLevel;
+    let wet = 0;
+    for (const v of this.hf.data) if (v < level) wet++;
+    return { share: wet / this.hf.data.length, buildings: this.buildingBases().filter((b) => b.base < level).length };
+  }
+
+  report(): { min: number; max: number; slope: number; steep: number; buildings: number; footprint: number; volume: number; estimated: number; roads: number; trees: number; ponding: number; sunrise: string; sunset: string } {
+    const slope = derive(this.hf, 'slope', this.hydrology);
+    let sum = 0, steep = 0, pond = 0;
+    for (const v of slope) { sum += v; if (v > 10) steep++; }
+    const cell = this.hf.step ** 2;
+    for (const d of this.hydrology.depth) if (d > 0.05) pond += d * cell;
+    let footprint = 0, volume = 0, estimated = 0;
+    const list = [...this.osmMesh.ranges, ...this.layers.flatMap((l) => l.mesh?.ranges ?? [])].map((r) => r.building);
+    for (const b of list) { const a = b.polygons.reduce((t, rings) => t + rings.reduce((q, ring, i) => q + (i ? -1 : 1) * ringArea(ring), 0), 0); footprint += a; volume += a * (b.height - b.minHeight); if (b.estimated) estimated++; }
+    const h = this.frame.half;
+    const roads = (this.osm?.ways ?? []).filter((w) => w.kind === 'road').reduce((t, w) => t + w.points.reduce((q, p, i) => q + (i ? lengthInside(w.points[i - 1], p, h) : 0), 0), 0);
+    const [y, m, d] = this.settings.date.split('-').map(Number);
+    const up: Date[] = [];
+    for (let t = 0; t < 1440; t += 2) { const at = new Date(y, m - 1, d, 0, t); if (sunPosition(at, this.frame.lon, this.frame.lat).altitude > -0.0145) up.push(at); }
+    const clock = (x?: Date) => (x ? x.toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' }) : '-');
+    return { min: this.hf.min, max: this.hf.max, slope: sum / slope.length, steep: steep / slope.length, buildings: list.length, footprint, volume, estimated, roads, trees: this.trees.length, ponding: pond, sunrise: clock(up[0]), sunset: clock(up[up.length - 1]) };
+  }
+
+  // Zicht -------------------------------------------------------------------
+
+  setView(kind: ViewKind): void {
+    this.viewer.view(kind, this.settings.size, this.height + this.builtLift);
+    this.updateSection(); this.updateSun(); this.changed();
+  }
+  updateSection(): void {
+    const on = this.viewer.kind === 'section';
+    const z = (this.section / 100) * this.frame.half;
+    this.viewer.setSection(on ? z : null);
+    this.cap.visible = on;
+    for (const m of [this.osmMesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh] : []))]) { m.mesh.material.side = on ? DoubleSide : FrontSide; m.mesh.material.needsUpdate = true; }
+    if (!on) return;
+    const n = this.hf.n, pos: number[] = [], bottom = -this.viewer.terrain.thickness;
+    const at = (i: number): [number, number] => { const x = (i / (n - 1) - 0.5) * this.settings.size; return [x, this.groundY(x, z)]; };
+    for (let i = 0; i < n - 1; i++) { const [a, ya] = at(i), [b, yb] = at(i + 1); pos.push(a, bottom, z, b, bottom, z, b, yb, z, a, bottom, z, b, yb, z, a, ya, z); }
+    const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
+    this.cap.geometry.dispose(); this.cap.geometry = g;
+    this.cap.position.z = -this.settings.size * 0.0002;
+    (this.cap.material as MeshBasicMaterial).color.set(THEMES[this.settings.theme].block).multiplyScalar(0.8);
+    this.viewer.invalidate();
+  }
+  toggleRain(): void { if (this.rain.running) this.rain.stop(); else this.rain.start(this.hf, this.hydrology, this.groundY); this.viewer.invalidate(); this.changed(); }
+  onTime: (() => void) | null = null;
+  private tick(dt: number): boolean {
+    let dirty = this.rain.tick(dt);
+    if (this.playing) { this.settings.time = (this.settings.time + dt * 1.2) % 24; this.updateSun(); this.onTime?.(); dirty = true; }
+    return dirty;
+  }
+  get sun(): { azimuth: number; altitude: number } {
+    const [y, m, d] = this.settings.date.split('-').map(Number);
+    return sunPosition(new Date(y, m - 1, d, 0, Math.round(this.settings.time * 60)), this.frame.lon, this.frame.lat);
+  }
+  updateSun(): void {
+    const { azimuth, altitude } = this.sun;
+    this.viewer.sun.castShadow = this.settings.shadows;
+    this.viewer.setSun(azimuth, altitude, this.settings.size, this.height + this.builtLift + 80);
+    this.paths.group.visible = this.settings.sunPaths && this.ready && this.viewer.kind !== 'section';
+    if (this.paths.group.visible) this.paths.update(this.frame.lon, this.frame.lat, this.settings.date, { azimuth, altitude }, this.settings.size * 0.45, this.groundY(0, 0));
+  }
+
+  private async click(e: PointerEvent): Promise<void> {
+    if (!this.ready) return;
+    if (this.mode === 'place' && this.activeModel) {
+      const hit = this.viewer.pick(e, [this.viewer.terrain.surface]);
+      const p = hit?.point ?? this.viewer.pickPlane(e);
+      if (!p) return;
+      const h = this.frame.half;
+      this.activeModel.object.position.set(Math.max(-h, Math.min(h, p.x)), 0, Math.max(-h, Math.min(h, p.z)));
+      this.settle(this.activeModel);
+      this.mode = 'select'; this.rebuildBuildings(); this.changed();
+      return;
+    }
+    const meshes: Object3D[] = [this.osmMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : [])), ...this.models.map((m) => m.object), this.viewer.terrain.surface];
+    const hit = this.viewer.pick(e, meshes);
+    if (!hit) { this.selection = null; this.info = null; if (this.activeModel) this.activate(null); this.rebuildBuildings(); this.changed(); return; }
+    const mesh = hit.object as Mesh;
+    const model = this.models.find((m) => m.id === mesh.userData.modelId);
+    if (model) { this.info = null; this.activate(model); this.rebuildBuildings(); return; }
+    if (this.activeModel) this.activate(null);
+    const owner = mesh === this.osmMesh.mesh ? { mesh: this.osmMesh, source: 'OpenStreetMap' } : this.layers.map((l) => ({ mesh: l.mesh, source: l.config.title })).find((l) => l.mesh?.mesh === mesh);
+    const range = owner?.mesh?.find(hit.faceIndex ?? -1);
+    this.selection = range ? { type: 'building', building: range.building, source: owner!.source } : null;
+    this.rebuildBuildings();
+    await this.inspect(hit.point);
+  }
+
+  private async inspect(p: Vector3): Promise<void> {
+    this.infoAbort.abort();
+    this.infoAbort = new AbortController();
+    const { signal } = this.infoAbort;
+    const [lon, lat] = this.frame.toLonLat(p.x, p.z);
+    const queryable = this.layers.filter((l) => l.config.kind === 'wms' && l.config.queryable && l.config.visible && l.status === 'ready');
+    const info: InfoResult = { lon, lat, lambert: fromLonLat('EPSG:31370', lon, lat), elevation: this.hf.sample(p.x, p.z), slope: this.hf.slope(p.x, p.z).degrees, layers: [], pending: queryable.length > 0 };
+    this.info = info; this.changed();
+    await Promise.all(queryable.map(async (l) => {
+      let text: string;
+      try { text = (await featureInfo(l.config, this.frame, p.x, p.z, signal)) || 'Geen gegevens op dit punt.'; } catch (e) { text = message(e); }
+      if (!signal.aborted) info.layers.push({ title: l.config.title, text });
+    }));
+    if (!signal.aborted) { info.pending = false; this.changed(); }
+  }
+
+  get attributions(): string[] {
+    const out = new Set<string>();
+    if (this.osm) out.add('© OpenStreetMap-bijdragers');
+    if (this.ready) out.add(this.raw.source);
+    for (const l of this.layers) if (l.config.visible && l.status === 'ready') out.add(l.config.attribution || l.config.title);
+    return [...out];
+  }
+
+  // Bewaren -----------------------------------------------------------------
+
+  save(): void {
+    const s = this.settings;
+    try { localStorage.setItem(STORE, JSON.stringify({ settings: { ...s, elevation: s.elevation === 'file' ? 'auto' : s.elevation, flood: false, explode: 0 }, layers: this.layers.filter((l) => l.config.kind !== 'file').map((l) => l.config) })); } catch { /* opslag vol of geblokkeerd */ }
+    history.replaceState(null, '', `#${s.lat.toFixed(5)},${s.lon.toFixed(5)},${s.size}`);
+  }
+  private restore(): void {
+    try {
+      const stored = JSON.parse(localStorage.getItem(STORE) ?? 'null');
+      if (stored) {
+        this.settings = { ...defaults(), ...stored.settings };
+        if (!THEMES[this.settings.theme]) this.settings.theme = 'maquette';
+        this.layers = (stored.layers as LayerConfig[]).map((config) => ({ config, status: 'idle' }));
+      }
+    } catch { this.settings = defaults(); this.layers = []; }
+    const m = /^#(-?[\d.]+),(-?[\d.]+),(\d+)$/.exec(location.hash);
+    if (m && Math.abs(+m[1]) <= 80 && Math.abs(+m[2]) <= 180) Object.assign(this.settings, { lat: +m[1], lon: +m[2], size: Math.min(6000, Math.max(200, +m[3])) });
+  }
+
+  async projectBlob(): Promise<Blob> {
+    const models: ProjectFile['models'] = [];
+    for (const m of this.models) {
+      const files: StoredFile[] = [];
+      for (const f of this.files.get(m.id) ?? []) files.push({ name: f.name, data: await toBase64(f) });
+      const [lon, lat] = this.frame.toLonLat(m.object.position.x, m.object.position.z);
+      models.push({ files, scale: m.scale, up: m.up, offset: m.offset, placement: m.placement, white: m.white, replaceBelow: m.replaceBelow, lon, lat, rotation: m.object.rotation.y });
+    }
+    const project: ProjectFile = {
+      app: 'terreinmodel', version: 1, settings: this.settings, hidden: [...this.hidden], edits: this.edits,
+      layers: this.layers.map((l) => ({ ...l.config, features: l.fileFeatures })), models,
+    };
+    return new Blob([JSON.stringify(project)], { type: 'application/json' });
+  }
+  async openProject(file: File): Promise<void> {
+    const p = JSON.parse(await file.text()) as ProjectFile;
+    if (p.app !== 'terreinmodel') throw new Error('Dit is geen projectbestand van deze app.');
+    for (const m of [...this.models]) this.removeModel(m);
+    for (const l of [...this.layers]) this.removeLayer(l);
+    this.settings = { ...defaults(), ...p.settings };
+    if (this.settings.elevation === 'file') { this.settings.elevation = 'auto'; this.notify('De eigen GeoTIFF zit niet in het projectbestand. Laad die opnieuw op.'); }
+    this.hidden = new Set(p.hidden); this.edits = p.edits ?? {};
+    for (const { features, ...config } of p.layers) { const l = this.push(config); l.fileFeatures = features; }
+    await this.generate();
+    for (const m of p.models) {
+      const files = m.files.map((f) => new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name));
+      try {
+        const item = await this.addModel(files[0], files.slice(1));
+        Object.assign(item, { scale: m.scale, up: m.up, offset: m.offset, placement: m.placement, white: m.white, replaceBelow: m.replaceBelow });
+        item.refresh();
+        const [x, z] = this.frame.toScene(m.lon, m.lat);
+        item.object.position.x = x; item.object.position.z = z; item.object.rotation.y = m.rotation;
+        this.settle(item);
+      } catch (e) { this.notify(`${files[0]?.name}: ${message(e)}`, 'error'); }
+    }
+    this.activate(null); this.rebuildBuildings(); this.changed();
+  }
+  modelBase(m: ModelItem): number { return (m.object.position.y - this.builtLift) / this.settings.exaggeration + this.hf.min; }
+  buildingBases(): { building: Building; base: number }[] {
+    const all = [...this.osmMesh.ranges, ...this.layers.flatMap((l) => l.mesh?.ranges ?? [])];
+    return all.map((r) => ({ building: r.building, base: r.base / this.settings.exaggeration + this.hf.min }));
+  }
+}
+
+/** Lengte van het deel van een lijnstuk binnen het vierkant met halve zijde h (Liang-Barsky). */
+export function lengthInside(a: [number, number], b: [number, number], h: number): number {
+  let t0 = 0, t1 = 1;
+  for (const k of [0, 1] as const) {
+    const d = b[k] - a[k];
+    if (Math.abs(d) < 1e-9) { if (Math.abs(a[k]) > h) return 0; continue; }
+    const p = (-h - a[k]) / d, q = (h - a[k]) / d;
+    t0 = Math.max(t0, Math.min(p, q)); t1 = Math.min(t1, Math.max(p, q));
+  }
+  return t1 > t0 ? (t1 - t0) * Math.hypot(b[0] - a[0], b[1] - a[1]) : 0;
+}
+const ringArea = (r: [number, number][]) => Math.abs(r.reduce((s, [x, z], i) => { const [a, b] = r[(i + 1) % r.length]; return s + x * b - a * z; }, 0) / 2);
+
+function maskCanvas(mask: Uint8Array, n: number): HTMLCanvasElement {
+  const c = document.createElement('canvas'); c.width = c.height = n;
+  const ctx = c.getContext('2d')!, img = ctx.createImageData(n, n);
+  for (let k = 0; k < n * n; k++) if (mask[k]) img.data.set([47, 127, 174, 255], k * 4);
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+function textSprite(text: string, color: string, height: number): Sprite {
+  const c = document.createElement('canvas'), ctx = c.getContext('2d')!;
+  const font = '500 44px "IBM Plex Sans", sans-serif';
+  ctx.font = font; c.width = Math.ceil(ctx.measureText(text).width) + 8; c.height = 60;
+  ctx.font = font; ctx.fillStyle = color; ctx.textBaseline = 'middle'; ctx.fillText(text, 4, 32);
+  const map = new CanvasTexture(c); map.colorSpace = SRGBColorSpace;
+  const s = new Sprite(new SpriteMaterial({ map, transparent: true, depthTest: false }));
+  s.scale.set((height * c.width) / c.height, height, 1); s.center.set(1, 0.5); s.renderOrder = 999;
+  return s;
+}
+
+export const message = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+function clip(features: Feature[], frame: Frame): Feature[] {
+  const b = frame.bounds('EPSG:4326');
+  return features.filter((f) => {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const visit = (c: unknown): void => {
+      if (!Array.isArray(c)) return;
+      if (typeof c[0] === 'number') { minX = Math.min(minX, c[0]); maxX = Math.max(maxX, c[0]); minY = Math.min(minY, c[1]); maxY = Math.max(maxY, c[1]); } else c.forEach(visit);
+    };
+    if (f.geometry?.type === 'GeometryCollection') f.geometry.geometries.forEach((g) => 'coordinates' in g && visit(g.coordinates)); else if (f.geometry) visit(f.geometry.coordinates);
+    return maxX >= b.minX && minX <= b.maxX && maxY >= b.minY && minY <= b.maxY;
+  });
+}
+function toBase64(f: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve((r.result as string).split(',')[1] ?? '');
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(f);
+  });
+}
