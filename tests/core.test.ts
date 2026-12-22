@@ -8,7 +8,7 @@ import { detectKind, parseWfs, parseWms, parseWmts } from '../src/services/capab
 import { bboxParam, wmtsTileUrl } from '../src/services/raster';
 import { numericAttributes, parseGeoJson, parseGml, firstPosition } from '../src/services/vector';
 import { stripOgcParams, withParams } from '../src/services/http';
-import { buildingHeight, joinRings, parseOsm } from '../src/data/osm';
+import { buildingHeight, joinRings, measureHeight, parseOsm } from '../src/data/osm';
 import { BuildingMesh, buildingsUnder } from '../src/scene/buildings';
 import { Terrain } from '../src/scene/terrain';
 import { sunPosition } from '../src/scene/sun';
@@ -140,6 +140,11 @@ describe('gebouwen', () => {
     expect(buildingHeight({ height: '12,5 m' }, 7)).toMatchObject({ height: 12.5, estimated: false });
     expect(buildingHeight({ 'building:levels': '3' }, 7)).toMatchObject({ height: 9, estimated: true });
     expect(buildingHeight({ building: 'yes' }, 7).height).toBe(7);
+  });
+  it('meet hoogte uit oppervlak min maaiveld', () => {
+    const n = 101, ground = new Heightfield(n, 100, new Float32Array(n * n).fill(20), 'g');
+    const top = new Heightfield(n, 100, Float32Array.from({ length: n * n }, (_, k) => { const x = (k % n) - 50, z = Math.floor(k / n) - 50; return x >= 0 && x <= 10 && z >= 0 && z <= 10 ? 28.5 : 20; }), 's');
+    expect(measureHeight([[square(10)]], top, ground)).toBe(8.5); expect(measureHeight([[square(10, 30)]], top, ground)).toBeNull();
   });
   it('voegt open ringen samen', () => expect(joinRings([[[0, 0], [1, 0]], [[1, 1], [1, 0]], [[1, 1], [0, 0]]])).toHaveLength(1));
   it('extrudeert met gat, juiste zin en selectie, los van de tekenrichting', () => {

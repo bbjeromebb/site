@@ -5,7 +5,7 @@ import '@fontsource/ibm-plex-mono/latin-400.css';
 import 'leaflet/dist/leaflet.css';
 import './style.css';
 import L from 'leaflet';
-import { App, message, type LayerState } from './app';
+import { App, MEASURED, message, type LayerState } from './app';
 import { Frame, CRS_OPTIONS } from './geo/frame';
 import type { AnalysisKind } from './geo/analysis';
 import { geocode } from './data/osm';
@@ -123,15 +123,15 @@ function layerCard(l: LayerState, i: number): HTMLElement {
         h('button', { class: 'icon', title: 'Hoger', 'aria-label': `${c.title} hoger leggen`, disabled: i === app.layers.length - 1, onclick: () => app.moveLayer(l, 1) }, '↑'),
         h('button', { class: 'icon', title: 'Lager', 'aria-label': `${c.title} lager leggen`, disabled: i === 0, onclick: () => app.moveLayer(l, -1) }, '↓'),
         h('button', { class: 'icon', title: 'Verwijderen', 'aria-label': `${c.title} verwijderen`, onclick: () => app.removeLayer(l) }, '✕'))),
-    h('small', {}, c.kind === 'file' ? 'Bestand' : c.kind.toUpperCase(), l.status === 'loading' ? ' · laden…' : '', l.message ? ` · ${l.message}` : ''),
+    h('small', {}, c.kind === 'file' ? 'Bestand' : { wms: 'WMS', wmts: 'WMTS', wfs: 'WFS', ogcapi: 'OGC API', arcgis: 'ArcGIS', xyz: 'XYZ' }[c.kind], l.status === 'loading' ? ' · laden…' : '', l.message ? ` · ${l.message}` : ''),
     l.status === 'error' && button('Opnieuw proberen', () => void app.loadLayer(l), 'quiet'),
     slider({ label: 'Dekking', value: c.opacity, min: 0.05, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%`, commit: (v) => { c.opacity = v; app.paint(); app.save(); } }),
     c.vector && h('div', { class: 'row' }, h('label', { class: 'row' }, h('span', {}, 'Kleur'), h('input', { type: 'color', value: c.vector.color, onchange: (e: Event) => { c.vector!.color = (e.target as HTMLInputElement).value; app.paint(); app.save(); } }))),
     x && polygons && h('div', { class: 'sub' },
       toggle('Optrekken in 3D', x.enabled, (v) => { x.enabled = v; app.rebuildExtrusion(l); app.save(); refresh(); }),
-      x.enabled && select('Hoogteveld', x.attribute, [['', `Vaste hoogte (${x.fallback} m)`], ...(l.attributes ?? []).map((a): [string, string] => [a, a])], (v) => { x.attribute = v; app.rebuildExtrusion(l); app.save(); refresh(); }),
-      x.enabled && x.attribute && select('Waarde is', x.mode, [['relative', 'Hoogte boven maaiveld'], ['absolute', 'Absoluut peil (mTAW)']], (v) => { x.mode = v as 'relative'; app.rebuildExtrusion(l); app.save(); }),
-      x.enabled && numberField(x.attribute ? 'Hoogte als het veld leeg is, m' : 'Hoogte, m', x.fallback, 0.5, (v) => { x.fallback = Math.max(0.5, v); app.rebuildExtrusion(l); app.save(); refresh(); }, 0.5)),
+      x.enabled && select('Hoogteveld', x.attribute, [['', `Vaste hoogte (${x.fallback} m)`], ...(app.canMeasure ? [[MEASURED, 'Gemeten uit DHMV II (lidar)'] as [string, string]] : []), ...(l.attributes ?? []).map((a): [string, string] => [a, a])], (v) => { x.attribute = v; app.rebuildExtrusion(l); app.save(); refresh(); }),
+      x.enabled && x.attribute && x.attribute !== MEASURED && select('Waarde is', x.mode, [['relative', 'Hoogte boven maaiveld'], ['absolute', 'Absoluut peil (mTAW)']], (v) => { x.mode = v as 'relative'; app.rebuildExtrusion(l); app.save(); }),
+      x.enabled && numberField(x.attribute ? 'Hoogte zonder waarde, m' : 'Hoogte, m', x.fallback, 0.5, (v) => { x.fallback = Math.max(0.5, v); app.rebuildExtrusion(l); app.save(); refresh(); }, 0.5)),
     c.legend && h('details', { class: 'service-legend' }, h('summary', {}, 'Legende'), h('img', { src: c.legend, alt: `Legende van ${c.title}`, loading: 'lazy' })));
 }
 
@@ -199,7 +199,7 @@ function modelPanel(): Node[] {
 let reportKey: unknown[] = [];
 let reportValue: ReturnType<App['report']>;
 function report(): typeof reportValue {
-  const key = [app.hf, app.osm, app.hidden.size, app.models.length, app.layers.map((l) => `${l.status}${l.config.visible}${l.config.extrude?.enabled}`).join(), s().date, s().buildings];
+  const key = [app.hf, app.osm, app.surface, Object.values(app.edits).join(), app.busy, app.hidden.size, app.models.length, app.layers.map((l) => `${l.status}${l.config.visible}${l.config.extrude?.enabled}${l.config.extrude?.attribute}${l.config.extrude?.mode}${l.config.extrude?.fallback}`).join(), s().date, s().buildings];
   if (key.some((k, i) => k !== reportKey[i])) { reportKey = key; reportValue = app.report(); }
   return reportValue;
 }
@@ -209,7 +209,7 @@ function infoPanel(): Node[] {
   const out: Node[] = [];
   const b = app.selection?.building;
   if (b) out.push(h('div', { class: 'row head' }, h('h2', {}, b.name), h('button', { class: 'icon', 'aria-label': 'Selectie sluiten', onclick: () => { app.selection = null; app.info = null; app.rebuildBuildings(); refresh(); } }, '✕')),
-    h('p', { class: 'muted' }, `${app.selection!.source}${b.estimated ? ' · hoogte geschat' : ''}`),
+    h('p', { class: 'muted' }, `${app.selection!.source}${b.estimated ? ' · hoogte geschat' : b.measured ? ' · hoogte gemeten uit lidar (DHMV II)' : ''}`),
     numberField('Hoogte, m', b.height, 0.5, (v) => { app.setHeight(v); refresh(); }, 0.5),
     b.properties ? h('details', {}, h('summary', {}, 'Attributen'), facts(Object.entries(b.properties).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, String(v)]))) : '' as unknown as Node,
     button('Verberg gebouw', () => app.hideSelected()));

@@ -1,10 +1,10 @@
 import { BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, FrontSide, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, SRGBColorSpace, Sprite, SpriteMaterial, Vector3, type Object3D } from 'three';
 import { catchment, colorize, derive, hydrology, legendFor, streams, sunHours, type AnalysisKind, type Hydrology, type Legend } from './geo/analysis';
 import { autoInterval, buildContours, type Contour } from './geo/contours';
-import { DHMV_WCS, heightfieldFromGeoTiff, inFlanders, loadTerrarium, loadWcs, type WcsConfig } from './geo/elevation';
+import { DHMV_DSM, DHMV_SOURCE, DHMV_WCS, heightfieldFromGeoTiff, inFlanders, loadTerrarium, loadWcs, type WcsConfig } from './geo/elevation';
 import { Frame, fromLonLat, toLonLat } from './geo/frame';
 import { flatHeightfield, type Heightfield } from './geo/heightfield';
-import { loadOsm, pointInRing, type Building, type OsmData } from './data/osm';
+import { loadOsm, measureHeight, pointInRing, type Building, type OsmData } from './data/osm';
 import { extensionOf, isSidecar, MODEL_EXTENSIONS, readModel } from './models/load';
 import { ModelItem } from './models/item';
 import { BuildingMesh, buildingsUnder } from './scene/buildings';
@@ -45,6 +45,8 @@ export interface Selection { type: 'building'; building: Building; source: strin
 export interface InfoResult { lon: number; lat: number; lambert: [number, number]; elevation: number; slope: number; layers: { title: string; text: string }[]; pending: boolean }
 
 const STORE = 'terreinmodel.v1';
+/** Waarde van het hoogteveld als de hoogte uit het oppervlaktemodel komt. */
+export const MEASURED = '__dsm';
 let layerCounter = 0;
 
 export class App {
@@ -65,6 +67,9 @@ export class App {
   busy = 0;
   readonly viewer: Viewer;
   private raw: Heightfield;
+  /** Lidar-oppervlaktemodel, enkel in Vlaanderen. */
+  surface: Heightfield | null = null;
+  private readonly heights = new Map<string, number | null>();
   private elevationFile: { buffer: ArrayBuffer; name: string } | null = null;
   private readonly files = new Map<string, File[]>();
   private readonly osmMesh = new BuildingMesh('gebouwen');
@@ -115,6 +120,7 @@ export class App {
     if (moved) {
       // Opgeladen gebouwen blijven op hun geografische plek staan.
       for (const m of this.models) { const [lon, lat] = previous.toLonLat(m.object.position.x, m.object.position.z); const [x, z] = this.frame.toScene(lon, lat); m.object.position.x = x; m.object.position.z = z; }
+      this.surface = null; this.heights.clear();
       this.osm = null; this.trees = []; this.selection = null; this.info = null; this.basin = null;
       for (const l of this.layers) { l.raster = undefined; l.features = undefined; this.dropMesh(l); }
     }
@@ -125,10 +131,13 @@ export class App {
       this.raw = flatHeightfield(s.size);
       this.notify(`Hoogtedata: ${message(e)} Het terrein is vlak weergegeven.`, 'error');
     }).then(() => { if (!signal.aborted) { this.ready = true; this.rebuildTerrain(); if (moved || !this.framed) { this.viewer.frameArea(s.size, this.height); this.framed = true; } } });
+    const surface = inFlanders(s.lon, s.lat) && !this.surface
+      ? loadWcs(DHMV_DSM, this.frame, Math.min(1601, s.size + 1), signal).then((d) => { if (!signal.aborted) this.surface = d; }).catch((e) => { if (!signal.aborted) this.notify(`Oppervlaktemodel: ${message(e)} Gebouwhoogtes worden geschat.`); })
+      : Promise.resolve();
     const osm = s.osm || s.buildings || s.trees
       ? loadOsm(this.frame, s.fallbackHeight, signal).then((d) => { if (!signal.aborted) { this.osm = d; this.trees = plantTrees(d, s.size / 2); } }).catch((e) => { if (!signal.aborted) this.notify(`OpenStreetMap: ${message(e)}`, 'error'); })
       : Promise.resolve();
-    await Promise.all([elevation, osm.then(async () => { await elevation; if (!signal.aborted) { this.rebuildBuildings(); this.paint(); } }), ...this.layers.map((l) => this.loadLayer(l))]);
+    await Promise.all([elevation, surface.then(async () => { await elevation; if (!signal.aborted) { this.heights.clear(); for (const l of this.layers) this.suggestHeight(l); this.rebuildBuildings(); } }), osm.then(async () => { await elevation; if (!signal.aborted) { this.rebuildBuildings(); this.paint(); } }), ...this.layers.map((l) => this.loadLayer(l))]);
     this.busy--;
     if (!signal.aborted) { this.paint(); this.changed(); } else this.changed();
   }
@@ -193,7 +202,28 @@ export class App {
   visibleBuildings(): Building[] {
     if (!this.osm || !this.settings.buildings) return [];
     const replaced = this.replaced(this.osm.buildings);
-    return this.osm.buildings.filter((b) => !this.hidden.has(b.id) && !replaced.has(b.id)).map((b) => (this.edits[b.id] ? { ...b, height: this.edits[b.id], estimated: false } : b));
+    return this.osm.buildings.filter((b) => !this.hidden.has(b.id) && !replaced.has(b.id)).map((b) => {
+      if (this.edits[b.id]) return { ...b, height: this.edits[b.id], estimated: false };
+      const h = b.estimated ? this.measure(b.id, b.polygons) : null;
+      return h && h > b.minHeight ? { ...b, height: h, estimated: false, measured: true } : b;
+    });
+  }
+  /** Meten kan enkel als maaiveld en oppervlak uit dezelfde bron komen. */
+  get canMeasure(): boolean { return Boolean(this.surface) && this.raw.source.startsWith(DHMV_SOURCE); }
+  private measure(id: string, polygons: Building['polygons']): number | null {
+    if (!this.canMeasure) return null;
+    let h = this.heights.get(id);
+    if (h === undefined) this.heights.set(id, (h = measureHeight(polygons, this.surface!, this.raw)));
+    return h;
+  }
+  /** Kiest een hoogtebron voor een nieuwe vlakkenlaag: eerst een hoogteveld, anders de lidarmeting. */
+  private suggestHeight(l: LayerState): void {
+    const x = l.config.extrude;
+    if (!x || x.attribute || !l.features?.some((f) => /Polygon/.test(f.geometry?.type ?? ''))) return;
+    const field = l.attributes?.find(looksLikeHeight);
+    if (field) { x.attribute = field; x.enabled = true; }
+    else if (this.canMeasure) { x.attribute = MEASURED; x.enabled = /gebouw|building|\bGB[GA]\b/i.test(`${l.config.title} ${l.config.name}`); }
+    if (x.enabled && this.settings.buildings && this.osm?.buildings.length) { this.settings.buildings = false; this.notify(`De gebouwen uit OpenStreetMap staan nu uit, omdat ${l.config.title} ze vervangt. Zet ze terug aan onder "Omgeving uit OpenStreetMap".`); }
   }
   private replaced(list: Building[]): Set<string> {
     const out = new Set<string>();
@@ -341,10 +371,9 @@ export class App {
         if (abort.signal.aborted || frame !== this.frame) return;
         l.features = result.features;
         l.attributes = numericAttributes(result.features);
-        const x = l.config.extrude;
-        if (x && !x.attribute) { const guess = l.attributes.find(looksLikeHeight); if (guess) { x.attribute = guess; x.enabled = true; } }
+        this.suggestHeight(l);
         l.message = `${result.features.length} objecten${result.truncated ? ' (maximum bereikt, neem een kleiner gebied)' : ''}`;
-        this.rebuildExtrusion(l);
+        this.rebuildBuildings(); this.rebuildExtrusion(l);
       } else {
         const raster = await renderRaster(l.config, frame, Math.min(this.drape.size, 2048), abort.signal);
         if (abort.signal.aborted || frame !== this.frame) return;
@@ -380,15 +409,21 @@ export class App {
         const pts = r.map(([lon, lat]) => this.frame.toScene(lon, lat));
         const [a, b] = [pts[0], pts[pts.length - 1]];
         return pts.length > 1 && a[0] === b[0] && a[1] === b[1] ? pts.slice(0, -1) : pts;
-      }).filter((r) => r.length > 2)).filter((r) => r.length);
+      }).filter((r) => r.length > 2)).filter((r) => {
+        // Enkel wat met zijn middelpunt op het terreinblok staat; de rest zou ernaast zweven.
+        if (!r.length) return false;
+        const [cx, cz] = r[0].reduce((s, p) => [s[0] + p[0] / r[0].length, s[1] + p[1] / r[0].length], [0, 0]);
+        return Math.abs(cx) <= this.frame.half && Math.abs(cz) <= this.frame.half;
+      });
       if (!polygons.length) return;
-      const value = x.attribute ? Number(f.properties[x.attribute]) : NaN;
-      const valid = Number.isFinite(value) && f.properties[x.attribute] !== null && value > 0;
       const id = `${l.config.id}/${f.id ?? i}`;
+      const lidar = x.attribute === MEASURED;
+      const value = lidar ? this.measure(id, polygons) ?? NaN : x.attribute ? Number(f.properties[x.attribute] ?? NaN) : NaN;
+      const valid = Number.isFinite(value) && value > 0;
       buildings.push({
         id, name: String(f.properties.name ?? f.properties.naam ?? f.id ?? `Object ${i + 1}`), polygons, minHeight: 0, properties: f.properties,
-        height: this.edits[id] ?? (valid && x.mode === 'relative' ? value : x.fallback), estimated: !valid && !this.edits[id],
-        absoluteTop: valid && x.mode === 'absolute' && !this.edits[id] ? value : undefined,
+        height: this.edits[id] ?? (valid && (lidar || x.mode === 'relative') ? value : x.fallback), estimated: !valid && !this.edits[id], measured: lidar && valid && !this.edits[id],
+        absoluteTop: valid && !lidar && x.mode === 'absolute' && !this.edits[id] ? value : undefined,
       });
     });
     if (!l.mesh) { l.mesh = new BuildingMesh(l.config.title); this.viewer.content.add(l.mesh.mesh); }

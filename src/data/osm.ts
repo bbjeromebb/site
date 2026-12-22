@@ -1,10 +1,13 @@
 import type { Frame } from '../geo/frame';
+import type { Heightfield } from '../geo/heightfield';
 import { fetchChecked } from '../services/http';
 
 export type Ring = [number, number][];
 /** Gebouw in scènecoördinaten; ringen zonder herhaald eindpunt. */
 export interface Building {
   id: string; name: string; polygons: Ring[][]; height: number; minHeight: number; estimated: boolean; absoluteTop?: number;
+  /** Hoogte gemeten uit het lidar-oppervlaktemodel. */
+  measured?: boolean;
   properties?: Record<string, unknown>;
 }
 export interface Way { kind: 'road' | 'path' | 'rail' | 'water'; width: number; points: Ring }
@@ -63,6 +66,30 @@ export function pointInRing(x: number, z: number, ring: Ring): boolean {
     if (zi > z !== zj > z && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
   }
   return inside;
+}
+
+/**
+ * Meet de gebouwhoogte als het 90e percentiel van (oppervlak - maaiveld) binnen de contour.
+ * Geeft null terug onder 2 m: dan stond het gebouw er nog niet bij de lidarvlucht.
+ */
+export function measureHeight(polygons: Ring[][], surface: Heightfield, ground: Heightfield): number | null {
+  const values: number[] = [];
+  const { step, size, n } = surface;
+  for (const [outer, ...holes] of polygons) {
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
+    for (const [x, z] of outer) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
+    const cell = (v: number) => (v / size + 0.5) * (n - 1);
+    for (let j = Math.max(0, Math.ceil(cell(z0))); j <= Math.min(n - 1, Math.floor(cell(z1))); j++) for (let i = Math.max(0, Math.ceil(cell(x0))); i <= Math.min(n - 1, Math.floor(cell(x1))); i++) {
+      const x = i * step - size / 2, z = j * step - size / 2;
+      if (pointInRing(x, z, outer) && !holes.some((h) => pointInRing(x, z, h))) values.push(surface.data[j * n + i] - ground.sample(x, z));
+    }
+    // Zeer kleine gebouwen vallen soms tussen de rasterpunten.
+    if (!values.length && Math.abs(x0 + x1) < size && Math.abs(z0 + z1) < size) { const x = (x0 + x1) / 2, z = (z0 + z1) / 2; values.push(surface.sample(x, z) - ground.sample(x, z)); }
+  }
+  if (!values.length) return null;
+  values.sort((a, b) => a - b);
+  const h = values[Math.floor((values.length - 1) * 0.9)];
+  return h >= 2 ? Math.round(h * 10) / 10 : null;
 }
 
 export function parseOsm(elements: OsmElement[], frame: Frame, fallbackHeight: number): OsmData {

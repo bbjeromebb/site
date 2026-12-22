@@ -26,6 +26,7 @@ async function openPage(options = {}) {
     const reply = (contentType, body) => route.fulfill({ contentType, body, headers: cors });
     if (u.host === 'tile.openstreetmap.org') return reply('image/png', fx.png(256, 256, (x, y) => (x < 0.01 || y < 0.01 ? [200, 200, 195, 255] : [235, 235, 230, 255])));
     if (u.host.includes('overpass')) return reply('application/json', fx.overpass());
+    if (u.pathname.includes('el-dsm')) return options.noWcs ? route.fulfill({ status: 503, headers: cors }) : reply('image/tiff', fx.geotiff(+q.width, +q.height, q.bbox.split(',').map(Number), 9));
     if (u.pathname.includes('el-dtm')) return options.noWcs ? route.fulfill({ status: 503, headers: cors }) : reply('image/tiff', fx.geotiff(+q.width, +q.height, q.bbox.split(',').map(Number)));
     if (u.host === 'dienst.test' && q.service === 'WMS') {
       if (q.request === 'GetCapabilities') return reply('text/xml', fx.wmsCaps);
@@ -49,6 +50,7 @@ async function main() {
   await idle(page);
   check('hoogte uit WCS', /^1\d,\d tot 3\d,\d m$/.test(await fact(page, 'Hoogte')), await fact(page, 'Hoogte'));
   check('gebouwen uit OSM', Number(await fact(page, 'Gebouwen')) > 50, await fact(page, 'Gebouwen'));
+  check('gebouwhoogte gemeten uit DSM', (await fact(page, 'Hoogte geschat')) === '0%');
   check('WCS-vraag klopt', seen.some((u) => u.includes('EL.GridCoverage.DTM') && u.includes('WIDTH=1010')));
   await page.waitForTimeout(600); await page.screenshot({ path: `${out}2-model.png` });
 
@@ -62,6 +64,8 @@ async function main() {
     await page.locator('.layer.ready', { hasText: title }).waitFor({ timeout: 20000 });
   }
   check('WMS vraagt Lambert 72', seen.some((u) => u.includes('REQUEST=GetMap') && u.includes('CRS=EPSG%3A31370')));
+  check('OSM-gebouwen uitgezet na gebouwenlaag', Number(await fact(page, 'Gebouwen')) === 2);
+  await page.locator('summary', { hasText: 'Omgeving uit' }).click(); await page.getByLabel('Gebouwen', { exact: true }).check();
   check('hoogteveld herkend', (await page.locator('.layer', { hasText: 'Testgebouwen' }).getByLabel('Hoogteveld').inputValue()) === 'HN_P99');
 
   await page.setInputFiles('#files', [{ name: 'blok.obj', mimeType: 'text/plain', buffer: Buffer.from(fx.obj()) }]);

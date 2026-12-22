@@ -102,6 +102,12 @@ export const DHMV_WCS: WcsConfig = {
   url: 'https://geo.api.vlaanderen.be/el-dtm/wcs', coverage: 'EL.GridCoverage.DTM', crs: 'EPSG:3857',
 };
 
+/** Oppervlaktemodel uit dezelfde lidarvlucht: maaiveld inclusief gebouwen en bomen. */
+export const DHMV_DSM: WcsConfig = {
+  url: 'https://geo.api.vlaanderen.be/el-dsm/wcs', coverage: 'EL.GridCoverage.DSM', crs: 'EPSG:3857',
+};
+export const DHMV_SOURCE = 'Digitaal Hoogtemodel Vlaanderen II';
+
 export const inFlanders = (lon: number, lat: number) => lon > 2.5 && lon < 5.95 && lat > 50.67 && lat < 51.51;
 
 export function wcsUrl(cfg: WcsConfig, frame: Frame, maxPixels = 2000): string {
@@ -121,5 +127,5 @@ export async function loadWcs(cfg: WcsConfig, frame: Frame, n: number, signal?: 
   if (!(head[0] === 0x49 && head[1] === 0x49) && !(head[0] === 0x4d && head[1] === 0x4d)) {
     throw new Error(`De WCS gaf geen GeoTIFF terug: ${new TextDecoder().decode(buffer.slice(0, 300)).replace(/<[^>]+>/g, ' ').trim()}`);
   }
-  return heightfieldFromGeoTiff(buffer, frame, n, cfg.coverage === DHMV_WCS.coverage ? 'Digitaal Hoogtemodel Vlaanderen II' : `WCS ${cfg.coverage}`, cfg.crs);
+  return heightfieldFromGeoTiff(buffer, frame, n, cfg.coverage === DHMV_WCS.coverage || cfg.coverage === DHMV_DSM.coverage ? DHMV_SOURCE : `WCS ${cfg.coverage}`, cfg.crs);
 }

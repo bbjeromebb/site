@@ -14,9 +14,9 @@ export function png(w, h, pixel) {
 }
 
 /** Float32-GeoTIFF met een helling van 10 m naar 30 m (west naar oost) en een heuvel. */
-export function geotiff(w, h, [minX, minY, maxX, maxY]) {
+export function geotiff(w, h, [minX, minY, maxX, maxY], lift = 0) {
   const px = Buffer.alloc(w * h * 4);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const u = x / w - 0.4, v = y / h - 0.4; px.writeFloatLE(10 + (20 * x) / w + 14 * Math.exp(-(u * u + v * v) * 40), (y * w + x) * 4); }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const u = x / w - 0.4, v = y / h - 0.4; px.writeFloatLE(lift + 10 + (20 * x) / w + 14 * Math.exp(-(u * u + v * v) * 40), (y * w + x) * 4); }
   const doubles = (a) => { const b = Buffer.alloc(a.length * 8); a.forEach((v, i) => b.writeDoubleLE(v, i * 8)); return b; };
   const shorts = (a) => { const b = Buffer.alloc(a.length * 2); a.forEach((v, i) => b.writeUInt16LE(v, i * 2)); return b; };
   const extra = [[33550, 12, 3, doubles([(maxX - minX) / w, (maxY - minY) / h, 0])], [33922, 12, 6, doubles([0, 0, 0, minX, maxY, 0])], [34735, 3, 16, shorts([1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 3857])]];
