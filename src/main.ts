@@ -162,6 +162,8 @@ function layersPanel(): Node[] {
       s().flood && slider({ label: 'Peil', value: s().floodLevel, min: +app.hf.min.toFixed(1), max: +Math.max(app.hf.max, app.hf.min + 0.5).toFixed(1), step: 0.1, format: (v) => `${nl(v, 1)} m`, input: (v) => { s().floodLevel = v; app.updateFlood(); }, commit: () => refresh() }),
       s().flood && (() => { const f = app.floodStats(); return h('p', { class: 'muted' }, `${nl(f.share * 100, 1)}% van het gebied en ${nl(f.buildings)} gebouwen liggen onder dit peil. Dijken, duikers en stroming zijn niet meegerekend.`); })()),
     section('Omgeving uit OpenStreetMap', false,
+      app.osmFailed && app.ready && h('p', { class: 'muted' }, app.osm?.source === 'grb' ? 'OpenStreetMap antwoordde niet; gebouwen, wegen en water komen nu uit het GRB.' : 'De publieke servers van OpenStreetMap gaven geen gegevens.'),
+      app.osmFailed && app.ready && button('OpenStreetMap opnieuw laden', () => void app.retryOsm()),
       toggle('Gebouwen', s().buildings, (v) => { s().buildings = v; app.rebuildBuildings(); app.save(); }),
       toggle('Bomen', s().trees, (v) => { s().trees = v; app.rebuildBuildings(); app.save(); }, 'In bossen willekeurig geplaatst'),
       toggle('Wegen, water en groen', s().osm, (v) => { s().osm = v; app.paint(); app.save(); }),
@@ -222,7 +224,7 @@ function infoPanel(): Node[] {
     out.push(h('h2', {}, 'Gebiedsrapport'), facts([
       ['Hoogte', `${nl(r.min, 1)} tot ${nl(r.max, 1)} m`], ['Reliëf', `${nl(r.max - r.min, 1)} m`], ['Gemiddelde helling', `${nl(r.slope, 1)}°`], ['Steiler dan 10°', `${nl(r.steep * 100, 1)}%`], ['Berging in laagtes', `${nl(r.ponding)} m³`],
       ['Gebouwen', nl(r.buildings)], ['Bebouwd', `${nl((r.footprint / s().size ** 2) * 100, 1)}%`], ['Bouwvolume', `${nl(r.volume / 1000)} × 1000 m³`], ['Hoogte geschat', r.buildings ? `${nl((r.estimated / r.buildings) * 100)}%` : '-'],
-      ['Wegen', `${nl(r.roads / 1000, 1)} km`], ['Zon op / onder', `${r.sunrise} / ${r.sunset}`]]));
+      ['Wegen', app.osm && !app.osm.source ? `${nl(r.roads / 1000, 1)} km` : '-'], ['Zon op / onder', `${r.sunrise} / ${r.sunset}`]]));
   }
   if (!i && !b) out.push(h('p', { class: 'muted' }, 'Klik op het model om een punt of gebouw te bevragen.'));
   return out.filter((x) => x instanceof Node);

@@ -15,7 +15,7 @@ export function toSvg(app: App): string {
 <g clip-path="url(#kader)">
 ${[
     group('groen', 'fill="#dde2cb"', areas('green')), group('bos', 'fill="#c9d2b4"', areas('forest')), group('water', 'fill="#b8ccd2"', areas('water')),
-    group('waterlopen', 'fill="none" stroke="#b8ccd2"', ways('water')), group('paden', 'fill="none" stroke="#e2dccf"', ways('path')), group('wegen', 'fill="none" stroke="#d0cabd"', ways('road')), group('spoor', 'fill="none" stroke="#8d877a"', ways('rail')),
+    group('wegbaan', 'fill="#d0cabd"', areas('road')), group('waterlopen', 'fill="none" stroke="#b8ccd2"', ways('water')), group('paden', 'fill="none" stroke="#e2dccf"', ways('path')), group('wegen', 'fill="none" stroke="#d0cabd"', ways('road')), group('spoor', 'fill="none" stroke="#8d877a"', ways('rail')),
     group('hoogtelijnen', 'fill="none" stroke="#9b8f7a" stroke-width="0.4"', line(false)), group('hoogtelijnen-hoofd', 'fill="none" stroke="#6f6553" stroke-width="0.9"', line(true)),
     group('afstroomlijnen', 'fill="none" stroke="#2f7fae" stroke-width="1"', app.settings.streams ? app.streamLines().map((s) => `<path d="${d(s.points, false)}"/>`) : []),
     group('gebouwen', 'fill="#3a3f3d" fill-rule="evenodd"', app.buildingBases().map(({ building }) => `<path d="${building.polygons.flat().map((r) => d(r, true)).join('')}"/>`)),

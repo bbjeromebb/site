@@ -25,6 +25,7 @@ async function openPage(options = {}) {
     seen.push(u.href);
     const reply = (contentType, body) => route.fulfill({ contentType, body, headers: cors });
     if (u.host === 'tile.openstreetmap.org') return reply('image/png', fx.png(256, 256, (x, y) => (x < 0.01 || y < 0.01 ? [200, 200, 195, 255] : [235, 235, 230, 255])));
+    if (u.host.includes('overpass') && options.osmDown?.()) return reply('application/xhtml+xml', '<?xml version="1.0"?><html><body><p><strong>Error</strong>: runtime error: The server is probably too busy to handle your request.</p></body></html>');
     if (u.host.includes('overpass')) return reply('application/json', fx.overpass());
     if (u.pathname.includes('el-dsm')) return options.noWcs ? route.fulfill({ status: 503, headers: cors }) : reply('image/tiff', fx.geotiff(+q.width, +q.height, q.bbox.split(',').map(Number), 9));
     if (u.pathname.includes('el-dtm')) return options.noWcs ? route.fulfill({ status: 503, headers: cors }) : reply('image/tiff', fx.geotiff(+q.width, +q.height, q.bbox.split(',').map(Number)));
@@ -33,6 +34,7 @@ async function openPage(options = {}) {
       if (q.request === 'GetFeatureInfo') return reply('text/html', '<html><body><table><tr><td>zone</td><td>Woongebied</td></tr></table><script>window.gehackt=1</script></body></html>');
       return reply('image/png', fx.png(512, 512, (x, y) => (Math.floor(x * 8) + Math.floor(y * 8)) % 2 ? [220, 90, 60, 150] : [60, 120, 200, 150]));
     }
+    if (u.pathname.includes('/GRB/wfs')) return reply('application/json', fx.wfsData());
     if (u.host === 'dienst.test' && q.service === 'WFS') return q.request === 'GetCapabilities' ? reply('text/xml', fx.wfsCaps) : reply('application/json', fx.wfsData());
     if (u.host === 's3.amazonaws.com') return reply('image/png', fx.png(256, 256, (x, y) => [128, 15 + Math.floor(x * 8 + y * 4), 0, 255]));
     return route.abort();
@@ -147,6 +149,24 @@ async function fallback() {
   await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
   check('terugval op wereldwijde hoogte', (await page.locator('.credits').textContent()).includes('Terrain Tiles'), await fact(page, 'Hoogte'));
   await page.close();
+  let down = true;
+  const reload = async (page) => {
+    await page.getByText('Omgeving uit OpenStreetMap', { exact: true }).click();
+    await page.getByRole('button', { name: 'OpenStreetMap opnieuw laden' }).click();
+    await page.getByRole('button', { name: 'OpenStreetMap opnieuw laden' }).waitFor({ state: 'detached', timeout: 20000 }); await idle(page);
+  };
+  // In Vlaanderen neemt het GRB over, daarbuiten volgt een leesbare melding.
+  for (const [plek, hash] of [['Vlaanderen', ''], ['Lyon', '#45.76000,4.83500,800']]) {
+    down = true;
+    const { page: p } = await openPage({ osmDown: () => down, hash });
+    await p.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(p);
+    const text = await p.locator('body').innerText();
+    if (hash) check('storing OSM leesbaar gemeld', text.includes('overpass-api.de is overbelast.') && !text.includes('Unexpected token'));
+    else check('GRB vervangt OSM bij storing', text.includes('uit het GRB') && Number(await fact(p, 'Gebouwen')) > 0 && (await p.locator('.credits').textContent()).includes('Referentiebestand'), await fact(p, 'Gebouwen'));
+    down = false; await reload(p);
+    check(`OSM opnieuw geladen, ${plek}`, (await p.locator('.credits').textContent()).includes('OpenStreetMap'), await fact(p, 'Gebouwen'));
+    await p.close();
+  }
   const phone = await openPage({ viewport: { width: 390, height: 844 } });
   await phone.page.screenshot({ path: `${out}10-gsm-kaart.png` });
   await phone.page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(phone.page); await phone.page.waitForTimeout(500);

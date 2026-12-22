@@ -52,9 +52,9 @@ export class Drape {
       draw: (ctx) => {
         const k = scale(ctx);
         ctx.lineCap = ctx.lineJoin = 'round';
-        for (const kind of ['green', 'forest', 'water'] as const) {
+        for (const kind of ['green', 'forest', 'water', 'road'] as const) {
           // Groenvlakken blijven doorschijnend als er een analyse onder ligt.
-          ctx.globalAlpha = o.overlays.length && kind !== 'water' ? 0 : 1;
+          ctx.globalAlpha = !o.overlays.length || kind === 'water' ? 1 : kind === 'road' ? 0.6 : 0;
           ctx.fillStyle = theme[kind];
           for (const a of osm.areas) if (a.kind === kind) for (const rings of a.polygons) { ctx.beginPath(); rings.forEach((r) => path(ctx, r, true)); ctx.fill('evenodd'); }
         }

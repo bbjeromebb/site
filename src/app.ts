@@ -5,6 +5,7 @@ import { DHMV_DSM, DHMV_SOURCE, DHMV_WCS, heightfieldFromGeoTiff, inFlanders, lo
 import { Frame, fromLonLat, toLonLat } from './geo/frame';
 import { flatHeightfield, type Heightfield } from './geo/heightfield';
 import { loadOsm, measureHeight, pointInRing, type Building, type OsmData } from './data/osm';
+import { loadGrb, onBlock, scenePolygons } from './data/grb';
 import { extensionOf, isSidecar, MODEL_EXTENSIONS, readModel } from './models/load';
 import { ModelItem } from './models/item';
 import { BuildingMesh, buildingsUnder } from './scene/buildings';
@@ -15,7 +16,7 @@ import { sunPosition } from './scene/sun';
 import { Viewer, type ViewKind } from './scene/viewer';
 import { defaultExtrude, defaultVector } from './services/capabilities';
 import { featureInfo, renderRaster } from './services/raster';
-import { looksLikeHeight, loadVector, numericAttributes, parseGeoJson, polygonsOf } from './services/vector';
+import { looksLikeHeight, loadVector, numericAttributes, parseGeoJson } from './services/vector';
 import type { Feature, LayerCandidate, LayerConfig } from './services/types';
 
 export interface Settings {
@@ -135,13 +136,45 @@ export class App {
       ? loadWcs(DHMV_DSM, this.frame, Math.min(1601, s.size + 1), signal).then((d) => { if (!signal.aborted) this.surface = d; }).catch((e) => { if (!signal.aborted) this.notify(`Oppervlaktemodel: ${message(e)} Gebouwhoogtes worden geschat.`); })
       : Promise.resolve();
     const osm = s.osm || s.buildings || s.trees
-      ? loadOsm(this.frame, s.fallbackHeight, signal).then((d) => { if (!signal.aborted) { this.osm = d; this.trees = plantTrees(d, s.size / 2); } }).catch((e) => { if (!signal.aborted) this.notify(`OpenStreetMap: ${message(e)}`, 'error'); })
+      ? this.fetchOsm(signal)
       : Promise.resolve();
     await Promise.all([elevation, surface.then(async () => { await elevation; if (!signal.aborted) { this.heights.clear(); for (const l of this.layers) this.suggestHeight(l); this.rebuildBuildings(); } }), osm.then(async () => { await elevation; if (!signal.aborted) { this.rebuildBuildings(); this.paint(); } }), ...this.layers.map((l) => this.loadLayer(l))]);
     this.busy--;
     if (!signal.aborted) { this.paint(); this.changed(); } else this.changed();
   }
   private framed = false;
+
+  /** OpenStreetMap kon niet geladen worden; de rest van het model werkt wel. */
+  osmFailed = false;
+  private async fetchOsm(signal: AbortSignal): Promise<void> {
+    const s = this.settings;
+    this.osmFailed = false;
+    try {
+      const flemish = inFlanders(s.lon, s.lat);
+      const d = await loadOsm(this.frame, s.fallbackHeight, signal, !flemish).catch(async (e) => {
+        if (signal.aborted || !flemish) throw e;
+        console.warn('OpenStreetMap', message(e));
+        const grb = await loadGrb(this.frame, s.fallbackHeight, signal).catch(() => { throw e; });
+        this.osmFailed = true;
+        this.notify('OpenStreetMap antwoordt niet. De app toont gebouwen, wegen en water uit het GRB; bomen en groen ontbreken.');
+        return grb;
+      });
+      if (!signal.aborted) { this.osm = d; this.trees = plantTrees(d, s.size / 2); }
+    } catch (e) {
+      if (signal.aborted) return;
+      this.osmFailed = true;
+      console.warn('OpenStreetMap', message(e));
+      this.notify(`De gebouwen, bomen en wegen uit OpenStreetMap zijn niet geladen. Probeer opnieuw onder "Omgeving uit OpenStreetMap". ${message(e)}`, 'error');
+    }
+  }
+  async retryOsm(): Promise<void> {
+    const { signal } = this.abort;
+    this.busy++; this.changed();
+    await this.fetchOsm(signal);
+    this.busy--;
+    if (!signal.aborted) { this.rebuildBuildings(); this.paint(); }
+    this.changed();
+  }
   get height(): number { return (this.hf.max - this.hf.min) * this.settings.exaggeration; }
 
   private loadElevation(signal: AbortSignal): Promise<Heightfield> {
@@ -223,7 +256,7 @@ export class App {
     const field = l.attributes?.find(looksLikeHeight);
     if (field) { x.attribute = field; x.enabled = true; }
     else if (this.canMeasure) { x.attribute = MEASURED; x.enabled = /gebouw|building|\bGB[GA]\b/i.test(`${l.config.title} ${l.config.name}`); }
-    if (x.enabled && this.settings.buildings && this.osm?.buildings.length) { this.settings.buildings = false; this.notify(`De gebouwen uit OpenStreetMap staan nu uit, omdat ${l.config.title} ze vervangt. Zet ze terug aan onder "Omgeving uit OpenStreetMap".`); }
+    if (x.enabled && this.settings.buildings && this.osm?.buildings.length) { this.settings.buildings = false; this.notify(`De gebouwen uit ${this.osm.source === 'grb' ? 'het GRB' : 'OpenStreetMap'} staan nu uit, omdat ${l.config.title} ze vervangt. Zet ze terug aan onder "Omgeving uit OpenStreetMap".`); }
   }
   private replaced(list: Building[]): Set<string> {
     const out = new Set<string>();
@@ -405,16 +438,7 @@ export class App {
     if (!x?.enabled || !l.config.visible || !l.features) { this.dropMesh(l); this.viewer.invalidate(); return; }
     const buildings: Building[] = [];
     l.features.forEach((f, i) => {
-      const polygons = polygonsOf(f.geometry).map((rings) => rings.map((r) => {
-        const pts = r.map(([lon, lat]) => this.frame.toScene(lon, lat));
-        const [a, b] = [pts[0], pts[pts.length - 1]];
-        return pts.length > 1 && a[0] === b[0] && a[1] === b[1] ? pts.slice(0, -1) : pts;
-      }).filter((r) => r.length > 2)).filter((r) => {
-        // Enkel wat met zijn middelpunt op het terreinblok staat; de rest zou ernaast zweven.
-        if (!r.length) return false;
-        const [cx, cz] = r[0].reduce((s, p) => [s[0] + p[0] / r[0].length, s[1] + p[1] / r[0].length], [0, 0]);
-        return Math.abs(cx) <= this.frame.half && Math.abs(cz) <= this.frame.half;
-      });
+      const polygons = scenePolygons(f.geometry, this.frame).filter((p) => onBlock(p, this.frame));
       if (!polygons.length) return;
       const id = `${l.config.id}/${f.id ?? i}`;
       const lidar = x.attribute === MEASURED;
@@ -651,7 +675,7 @@ export class App {
     const model = this.models.find((m) => m.id === mesh.userData.modelId);
     if (model) { this.info = null; this.activate(model); this.rebuildBuildings(); return; }
     if (this.activeModel) this.activate(null);
-    const owner = mesh === this.osmMesh.mesh ? { mesh: this.osmMesh, source: 'OpenStreetMap' } : this.layers.map((l) => ({ mesh: l.mesh, source: l.config.title })).find((l) => l.mesh?.mesh === mesh);
+    const owner = mesh === this.osmMesh.mesh ? { mesh: this.osmMesh, source: this.osm?.source === 'grb' ? 'GRB' : 'OpenStreetMap' } : this.layers.map((l) => ({ mesh: l.mesh, source: l.config.title })).find((l) => l.mesh?.mesh === mesh);
     const range = owner?.mesh?.find(hit.faceIndex ?? -1);
     this.selection = range ? { type: 'building', building: range.building, source: owner!.source } : null;
     this.rebuildBuildings();
@@ -676,7 +700,7 @@ export class App {
 
   get attributions(): string[] {
     const out = new Set<string>();
-    if (this.osm) out.add('© OpenStreetMap-bijdragers');
+    if (this.osm) out.add(this.osm.source === 'grb' ? 'Grootschalig Referentiebestand, Digitaal Vlaanderen' : '© OpenStreetMap-bijdragers');
     if (this.ready) out.add(this.raw.source);
     for (const l of this.layers) if (l.config.visible && l.status === 'ready') out.add(l.config.attribution || l.config.title);
     return [...out];

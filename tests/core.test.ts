@@ -8,7 +8,8 @@ import { detectKind, parseWfs, parseWms, parseWmts } from '../src/services/capab
 import { bboxParam, wmtsTileUrl } from '../src/services/raster';
 import { numericAttributes, parseGeoJson, parseGml, firstPosition } from '../src/services/vector';
 import { stripOgcParams, withParams } from '../src/services/http';
-import { buildingHeight, joinRings, measureHeight, parseOsm } from '../src/data/osm';
+import { buildingHeight, joinRings, measureHeight, parseOsm, readOverpass } from '../src/data/osm';
+import { grbToOsm } from '../src/data/grb';
 import { BuildingMesh, buildingsUnder } from '../src/scene/buildings';
 import { Terrain } from '../src/scene/terrain';
 import { sunPosition } from '../src/scene/sun';
@@ -135,6 +136,22 @@ describe('geowebservices', () => {
 });
 
 describe('gebouwen', () => {
+  it('herkent foutpagina\'s van Overpass', () => {
+    const page = '<?xml version="1.0" encoding="UTF-8"?><html><body><p><strong style="color:#FF0000">Error</strong>: runtime error: open64: 0 Success /osm3s_osm_base Dispatcher_Client::request_read_and_idx::timeout. The server is probably too busy to handle your request. </p></body></html>';
+    expect(() => readOverpass(page, 'a.test')).toThrow('a.test is overbelast.');
+    expect(() => readOverpass('<?xml version="1.0"?><osm/>', 'a.test')).toThrow('a.test stuurde geen kaartgegevens.');
+    expect(() => readOverpass('{"elements":[],"remark":"runtime error: Query timed out"}', 'a.test')).toThrow('brak de zoekopdracht af');
+    expect(() => readOverpass('<p><strong style="color:#FF0000">Error</strong>: runtime error: open64: 2 No such file or directory /opt/osm/db//osm3s_osm_base Unix_Socket::7 </p>', 'a.test')).toThrow('a.test heeft een storing.');
+    expect(readOverpass('{"elements":[]}', 'a.test')).toEqual([]);
+  });
+  it('zet GRB-objecten om als vervanging van OpenStreetMap', () => {
+    const f = new Frame(3.26, 50.82, 400);
+    const square = (x: number, z: number, r: number) => ({ type: 'Feature' as const, properties: {}, geometry: { type: 'Polygon' as const, coordinates: [[[x - r, z - r], [x + r, z - r], [x + r, z + r], [x - r, z + r], [x - r, z - r]].map(([a, b]) => f.toLonLat(a, b))] } });
+    const d = grbToOsm({ buildings: [square(0, 0, 5), square(300, 0, 5)], roads: [square(0, 50, 5)], water: [] }, f, 7);
+    expect(d.buildings).toHaveLength(1);
+    expect(d.buildings[0]).toMatchObject({ height: 7, estimated: true });
+    expect(d.areas.find((a) => a.kind === 'road')!.polygons).toHaveLength(1);
+  });
   const square = (s: number, x = 0): [number, number][] => [[x, 0], [x + s, 0], [x + s, s], [x, s]];
   it('leidt hoogtes af', () => {
     expect(buildingHeight({ height: '12,5 m' }, 7)).toMatchObject({ height: 12.5, estimated: false });

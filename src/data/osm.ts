@@ -11,10 +11,10 @@ export interface Building {
   properties?: Record<string, unknown>;
 }
 export interface Way { kind: 'road' | 'path' | 'rail' | 'water'; width: number; points: Ring }
-export interface Area { kind: 'water' | 'green' | 'forest'; polygons: Ring[][] }
-export interface OsmData { buildings: Building[]; ways: Way[]; areas: Area[]; trees: [number, number][] }
+export interface Area { kind: 'water' | 'green' | 'forest' | 'road'; polygons: Ring[][] }
+export interface OsmData { buildings: Building[]; ways: Way[]; areas: Area[]; trees: [number, number][]; /** Herkomst als OpenStreetMap niet antwoordde. */ source?: 'grb' }
 
-const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
 interface OsmPoint { lat: number; lon: number }
 interface OsmElement {
@@ -132,18 +132,43 @@ export function parseOsm(elements: OsmElement[], frame: Frame, fallbackHeight: n
   return data;
 }
 
-export async function loadOsm(frame: Frame, fallbackHeight: number, signal?: AbortSignal): Promise<OsmData> {
+/**
+ * Leest een Overpass-antwoord. Een overbelaste server stuurt soms een XML- of HTML-pagina met status 200,
+ * of geldige JSON met een `remark` en een onvolledige lijst; beide zijn fouten.
+ */
+export function readOverpass(text: string, host: string): OsmElement[] {
+  let json: { elements?: OsmElement[]; remark?: string };
+  try { json = JSON.parse(text); } catch {
+    const detail = /Error<\/strong>\s*:?\s*([^<]+)/i.exec(text)?.[1].trim() ?? '';
+    if (/too busy|timeout|timed out|rate_limited|dispatcher/i.test(detail)) throw new Error(`${host} is overbelast.`);
+    if (/no such file|osm3s/i.test(detail)) throw new Error(`${host} heeft een storing.`);
+    throw new Error(`${host} stuurde geen kaartgegevens${detail ? ` (${detail.slice(0, 160)})` : ''}.`);
+  }
+  if (json.remark && /error/i.test(json.remark)) throw new Error(`${host} brak de zoekopdracht af (${json.remark.slice(0, 160)}).`);
+  if (!Array.isArray(json.elements)) throw new Error(`${host} stuurde geen kaartgegevens.`);
+  return json.elements;
+}
+
+const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const stop = () => { clearTimeout(timer); reject(signal!.reason); };
+  const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
+  signal?.addEventListener('abort', stop, { once: true });
+});
+
+export async function loadOsm(frame: Frame, fallbackHeight: number, signal?: AbortSignal, again = true): Promise<OsmData> {
   const b = frame.bounds('EPSG:4326');
   const box = [b.minY, b.minX, b.maxY, b.maxX].map((v) => v.toFixed(6)).join(',');
-  const query = `[out:json][timeout:60][bbox:${box}];(way[building];relation[building];way["building:part"];relation["building:part"];way[highway][area!=yes];way[railway~"^(rail|tram|light_rail)$"];way[waterway];relation[waterway=riverbank];way[natural~"^(water|wood)$"];relation[natural~"^(water|wood)$"];way[landuse~"^(forest|grass|meadow|recreation_ground|village_green|cemetery)$"];relation[landuse=forest];way[leisure~"^(park|garden|pitch)$"];node[natural=tree];);out geom;`;
-  let error: unknown;
-  for (const url of ENDPOINTS) {
+  const query = `[out:json][timeout:${frame.half > 1500 ? 60 : 30}][bbox:${box}];(way[building];relation[building];way["building:part"];relation["building:part"];way[highway][area!=yes];way[railway~"^(rail|tram|light_rail)$"];way[waterway];relation[waterway=riverbank];way[natural~"^(water|wood)$"];relation[natural~"^(water|wood)$"];way[landuse~"^(forest|grass|meadow|recreation_ground|village_green|cemetery)$"];relation[landuse=forest];way[leisure~"^(park|garden|pitch)$"];node[natural=tree];);out geom;`;
+  const errors: string[] = [];
+  // Na een volledige ronde nog één poging bij de hoofdserver: overbelasting duurt vaak maar enkele seconden.
+  for (const [i, url] of [...ENDPOINTS, ...(again ? [ENDPOINTS[0]] : [])].entries()) {
+    if (i === ENDPOINTS.length) await pause(5000, signal);
     try {
-      const res = await fetchChecked(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal, timeout: 70000 });
-      return parseOsm((await res.json()).elements, frame, fallbackHeight);
-    } catch (e) { if (signal?.aborted) throw e; error = e; }
+      const res = await fetchChecked(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal, timeout: frame.half > 1500 ? 70000 : 35000 });
+      return parseOsm(readOverpass(await res.text(), new URL(url).host), frame, fallbackHeight);
+    } catch (e) { if (signal?.aborted) throw e; console.warn('Overpass', url, e); errors.push(e instanceof Error ? e.message : String(e)); }
   }
-  throw error;
+  throw new Error([...new Set(errors)].join(' '));
 }
 
 export interface Place { label: string; lon: number; lat: number }
