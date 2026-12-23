@@ -34,6 +34,12 @@ async function openPage(options = {}) {
       if (q.request === 'GetFeatureInfo') return reply('text/html', '<html><body><table><tr><td>zone</td><td>Woongebied</td></tr></table><script>window.gehackt=1</script></body></html>');
       return reply('image/png', fx.png(512, 512, (x, y) => (Math.floor(x * 8) + Math.floor(y * 8)) % 2 ? [220, 90, 60, 150] : [60, 120, 200, 150]));
     }
+    if (/mercator|dov\.vlaanderen|waterinfo/.test(u.host) || (u.pathname.includes('/GRB/wfs') && /ADP|GBG/.test(q.typenames ?? '') && options.screening)) {
+      const name = q.typenames ?? u.pathname;
+      if (q.request === 'GetMap') return reply('image/png', fx.png(64, 64, () => [200, 40, 90, 120]));
+      if (name.includes('ps_ven') && options.screening?.fail) return route.fulfill({ status: 500, headers: cors });
+      return reply('application/json', fx.zones(name));
+    }
     if (u.pathname.includes('/GRB/wfs')) return reply('application/json', fx.wfsData());
     if (u.host === 'dienst.test' && q.service === 'WFS') return q.request === 'GetCapabilities' ? reply('text/xml', fx.wfsCaps) : reply('application/json', fx.wfsData());
     if (u.host === 's3.amazonaws.com') return reply('image/png', fx.png(256, 256, (x, y) => [128, 15 + Math.floor(x * 8 + y * 4), 0, 255]));
@@ -174,8 +180,57 @@ async function fallback() {
   await phone.page.close();
 }
 
+async function screening() {
+  const state = { fail: true };
+  const { page, seen } = await openPage({ screening: state });
+  await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
+  await page.getByText('Ruimtelijke doorlichting', { exact: true }).click();
+  await page.getByRole('button', { name: 'Doorlichting starten' }).click();
+  const report = page.locator('dialog .report');
+  await report.waitFor({ timeout: 30000 });
+  const cells = (title) => report.locator('.theme', { has: page.getByRole('heading', { name: title, exact: true }) }).locator('tbody tr').allInnerTexts();
+  const zone = await cells('Gewestplan, bestemming');
+  check('zones met oppervlakte en aandeel', zone.length === 2 && /woongebieden/.test(zone[0]) && /51,0%/.test(zone[0]) && /49,0%/.test(zone[1]), zone.join(' / ').replace(/\s+/g, ' '));
+  check('mislukte laag gemeld', /Niet opgehaald/.test(await report.innerText()) && /VEN- en IVON/.test(await report.locator('.failed').innerText()));
+  await page.screenshot({ path: `${out}13-doorlichting.png` });
+  state.fail = false;
+  await page.getByRole('button', { name: 'Mislukte lagen opnieuw proberen' }).click();
+  await report.locator('.failed').waitFor({ state: 'detached', timeout: 10000 });
+  check('mislukte laag opnieuw opgehaald', true);
+  for (const [knop, ext] of [['Tabel (CSV)', 'csv'], ['Rapport (HTML)', 'html']]) {
+    const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: knop }).click()]);
+    await d.saveAs(`${out}doorlichting.${ext}`);
+    check(`${knop} gedownload`, d.suggestedFilename().endsWith(ext));
+  }
+  await page.getByRole('button', { name: 'Toon op het model' }).first().click();
+  await page.getByRole('button', { name: 'Sluiten', exact: true }).click(); await idle(page);
+  check('laag uit rapport op het model', seen.some((u) => /GetMap/.test(u) && /lu_gwp_gv/.test(u)));
+
+  // Perceel aanklikken in planzicht: het midden van het terrein ligt in het testperceel.
+  await page.getByRole('button', { name: 'Plan', exact: true }).click();
+  await page.locator('.left label.field:has(span:text-is("Gebied")) select').selectOption('parcels');
+  const c = await page.locator('#scene canvas').boundingBox();
+  await page.mouse.click(c.x + c.width / 2, c.y + c.height / 2);
+  await page.getByText('34022A0001/00_000').waitFor({ timeout: 10000 });
+  await page.waitForTimeout(500); await page.screenshot({ path: `${out}14-perceel.png` });
+  check('perceel gekozen', /Oppervlakte: 1\.600 m²/.test(await page.locator('.left').innerText()));
+  await page.getByRole('button', { name: 'Doorlichting starten' }).click(); await report.waitFor();
+  check('perceel ligt volledig in één zone', /100%/.test((await cells('Gewestplan, bestemming')).join()));
+  await page.getByRole('button', { name: 'Sluiten', exact: true }).click();
+
+  await page.locator('.left label.field:has(span:text-is("Gebied")) select').selectOption('draw');
+  for (const [dx, dy] of [[-60, -60], [60, -60], [60, 60], [-60, 60]]) await page.mouse.click(c.x + c.width / 2 + dx, c.y + c.height / 2 + dy);
+  await page.getByRole('button', { name: 'Grens sluiten' }).click();
+  check('getekend gebied', (await page.locator('.left').innerText()).includes('Getekend gebied'));
+  const project = page.waitForEvent('download'); await page.getByRole('button', { name: 'Project bewaren' }).click(); await (await project).saveAs(`${out}studie.json`);
+  await page.locator('.left label.field:has(span:text-is("Gebied")) select').selectOption('all');
+  await page.locator('input[type=file]').first().setInputFiles(`${out}studie.json`); await page.locator('.left').getByText('Getekend gebied').waitFor({ timeout: 15000 }).catch(() => {});
+  check('gebied bewaard in project', (await page.locator('.left').innerText()).includes('Getekend gebied'), (await page.locator('.toasts').innerText().catch(() => '')).slice(0, 200));
+  await page.close();
+}
+
 const only = process.argv[2];
-const jobs = { main, analysis, fallback };
+const jobs = { main, analysis, fallback, screening };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

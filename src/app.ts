@@ -14,6 +14,7 @@ import { RainFlow, SunPaths } from './scene/live';
 import { TreeMesh, plantTrees, type Tree } from './scene/trees';
 import { sunPosition } from './scene/sun';
 import { Viewer, type ViewKind } from './scene/viewer';
+import { Screening, type Part, type Scope } from './screening/screening';
 import { defaultExtrude, defaultVector } from './services/capabilities';
 import { featureInfo, renderRaster } from './services/raster';
 import { looksLikeHeight, loadVector, numericAttributes, parseGeoJson } from './services/vector';
@@ -40,6 +41,7 @@ export interface LayerState {
 interface StoredFile { name: string; data: string }
 interface ProjectFile {
   app: 'terreinmodel'; version: 1; settings: Settings; hidden: string[]; edits: Record<string, number>; layers: (LayerConfig & { features?: Feature[] })[];
+  study?: { scope: Scope; parts: Part[] };
   models: { files: StoredFile[]; scale: number; up: 'y' | 'z'; offset: number; placement: 'ground' | 'absolute'; white: boolean; replaceBelow: boolean; lon: number; lat: number; rotation: number }[];
 }
 export interface Selection { type: 'building'; building: Building; source: string }
@@ -63,7 +65,8 @@ export class App {
   selection: Selection | null = null;
   activeModel: ModelItem | null = null;
   info: InfoResult | null = null;
-  mode: 'select' | 'place' = 'select';
+  mode: 'select' | 'place' | 'study' = 'select';
+  readonly screening = new Screening(this);
   ready = false;
   busy = 0;
   readonly viewer: Viewer;
@@ -101,7 +104,7 @@ export class App {
     this.viewer.content.add(this.osmMesh.mesh, this.treeMesh.mesh);
     this.cap.visible = this.flood.visible = false;
     this.cap.name = 'snedevlak'; this.flood.name = 'waterpeil';
-    this.viewer.scene.add(this.plates, this.rain.lines, this.paths.group, this.cap, this.flood);
+    this.viewer.scene.add(this.plates, this.rain.lines, this.paths.group, this.cap, this.flood, this.screening.outline);
     this.viewer.onTick = (dt) => this.tick(dt);
     this.viewer.onClick = (e) => void this.click(e);
     this.viewer.gizmo.addEventListener('objectChange', () => { if (this.activeModel) this.settle(this.activeModel); });
@@ -121,7 +124,7 @@ export class App {
     if (moved) {
       // Opgeladen gebouwen blijven op hun geografische plek staan.
       for (const m of this.models) { const [lon, lat] = previous.toLonLat(m.object.position.x, m.object.position.z); const [x, z] = this.frame.toScene(lon, lat); m.object.position.x = x; m.object.position.z = z; }
-      this.surface = null; this.heights.clear();
+      this.surface = null; this.heights.clear(); this.screening.reset();
       this.osm = null; this.trees = []; this.selection = null; this.info = null; this.basin = null;
       for (const l of this.layers) { l.raster = undefined; l.features = undefined; this.dropMesh(l); }
     }
@@ -143,6 +146,7 @@ export class App {
     if (!signal.aborted) { this.paint(); this.changed(); } else this.changed();
   }
   private framed = false;
+  refresh(): void { this.changed(); }
 
   /** OpenStreetMap kon niet geladen worden; de rest van het model werkt wel. */
   osmFailed = false;
@@ -475,6 +479,8 @@ export class App {
         }
       } });
     }
+    const study = this.screening.drape();
+    if (study) parts.push(study);
     return parts;
   }
   paint(): void {
@@ -488,6 +494,7 @@ export class App {
     this.viewer.terrain.block.visible = this.settings.block;
     this.viewer.setBackground(theme.background);
     this.buildPlates(exploded ? parts.slice(1) : []);
+    this.screening.updateOutline((x, z) => this.groundY(x, z) + this.builtLift);
     this.viewer.invalidate();
   }
 
@@ -670,6 +677,7 @@ export class App {
     }
     const meshes: Object3D[] = [this.osmMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : [])), ...this.models.map((m) => m.object), this.viewer.terrain.surface];
     const hit = this.viewer.pick(e, meshes);
+    if (this.mode === 'study') { if (hit) await this.screening.click(hit.point.x, hit.point.z); return; }
     if (!hit) { this.selection = null; this.info = null; if (this.activeModel) this.activate(null); this.rebuildBuildings(); this.changed(); return; }
     const mesh = hit.object as Mesh;
     const model = this.models.find((m) => m.id === mesh.userData.modelId);
@@ -736,6 +744,7 @@ export class App {
     }
     const project: ProjectFile = {
       app: 'terreinmodel', version: 1, settings: this.settings, hidden: [...this.hidden], edits: this.edits,
+      study: { scope: this.screening.scope, parts: this.screening.parts },
       layers: this.layers.map((l) => ({ ...l.config, features: l.fileFeatures })), models,
     };
     return new Blob([JSON.stringify(project)], { type: 'application/json' });
@@ -750,6 +759,7 @@ export class App {
     this.hidden = new Set(p.hidden); this.edits = p.edits ?? {};
     for (const { features, ...config } of p.layers) { const l = this.push(config); l.fileFeatures = features; }
     await this.generate();
+    if (p.study) this.screening.restore(p.study.scope, p.study.parts); else this.screening.reset();
     for (const m of p.models) {
       const files = m.files.map((f) => new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name));
       try {

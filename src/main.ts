@@ -13,6 +13,7 @@ import { download } from './export/export';
 import { THEMES } from './scene/drape';
 import type { ViewKind } from './scene/viewer';
 import { openDownload } from './ui/download';
+import { formatArea, openReport } from './ui/screening';
 import { openServices } from './ui/services';
 import { dialog, h, nl, numberField, select, slider, toast, toggle } from './ui/dom';
 
@@ -135,6 +136,25 @@ function layerCard(l: LayerState, i: number): HTMLElement {
     c.legend && h('details', { class: 'service-legend' }, h('summary', {}, 'Legende'), h('img', { src: c.legend, alt: `Legende van ${c.title}`, loading: 'lazy' })));
 }
 
+function studyPanel(): (Node | false)[] {
+  const x = app.screening;
+  if (!x.available) return [h('p', { class: 'muted' }, 'De doorlichting gebruikt Vlaamse bronnen en werkt enkel voor een gebied in Vlaanderen.')];
+  const hint = { all: '', parcels: 'Klik op percelen in het model. Klik opnieuw om een perceel te verwijderen.', draw: 'Klik de hoekpunten van je gebied aan op het terrein.', feature: 'Klik op een vlak uit een zichtbare vectorlaag, bijvoorbeeld een opgeladen plangrens.' }[x.scope];
+  const usable = x.scope === 'all' || x.parts.length > 0;
+  return [
+    h('p', { class: 'muted' }, 'Toetst een gebied aan plannen, water, bodem, erfgoed en natuur, met de oppervlakte per zone.'),
+    select('Gebied', x.scope, [['all', 'Volledig terreinmodel'], ['parcels', 'Percelen aanklikken'], ['draw', 'Zelf tekenen'], ['feature', 'Vlak uit een kaartlaag']], (v) => x.setScope(v as 'all')),
+    Boolean(hint) && h('p', { class: 'muted' }, hint),
+    x.scope === 'draw' && x.draft.length > 0 && h('div', { class: 'buttons' }, button('Grens sluiten', () => x.finishDraft(), 'primary', x.draft.length < 3), button('Laatste punt wissen', () => x.undoPoint())),
+    x.parts.length > 0 && h('ul', { class: 'list' }, x.parts.map((p) => h('li', {}, h('span', { class: 'grow' }, p.label), h('button', { class: 'icon', 'aria-label': `${p.label} verwijderen`, onclick: () => x.remove(p) }, '✕')))),
+    x.scope !== 'all' && !x.draft.length && button(x.picking ? 'Aanklikken stoppen' : x.scope === 'draw' ? 'Nieuwe grens tekenen' : 'Verder aanklikken', () => x.togglePicking(), x.picking ? 'on' : ''),
+    usable && h('p', {}, `Oppervlakte: ${formatArea(x.area)}`),
+    x.progress ? h('div', { class: 'sub' }, h('p', { role: 'status' }, `${x.progress.done} van ${x.progress.total} lagen bevraagd`), h('progress', { value: x.progress.done, max: x.progress.total, 'aria-label': 'Voortgang' }), button('Stoppen', () => x.cancel(), 'quiet'))
+      : button(x.report ? 'Opnieuw doorlichten' : 'Doorlichting starten', async () => { if (await x.run()) openReport(app); }, x.report ? '' : 'primary', !usable || !app.ready),
+    Boolean(x.report) && button('Rapport openen', () => openReport(app), 'primary'),
+  ];
+}
+
 function layersPanel(): Node[] {
   const hiddenCount = app.hidden.size;
   return [
@@ -147,6 +167,7 @@ function layersPanel(): Node[] {
       app.layers.length > 0 && h('ul', { class: 'layers' }, app.layers.map((l, i) => layerCard(l, i)).reverse()),
       !app.layers.length && h('p', { class: 'muted' }, 'Leg een WMS, WMTS, WFS, OGC API, ArcGIS-dienst of XYZ-kaart over het terrein.'),
       button('Dienst toevoegen', () => openServices(app), 'add')),
+    section('Ruimtelijke doorlichting', false, ...studyPanel()),
     section('Terrein', false,
       elevationSelect(),
       select('Rasterdetail', String(s().detail), [['257', 'Grof'], ['513', 'Normaal'], ['1025', 'Fijn (trager)']].map(([v, t]) => [v, `${t}, ${nl(s().size / (Number(v) - 1), 1)} m`]), (v) => { s().detail = Number(v); void app.setElevation(s().elevation); }),
@@ -288,7 +309,7 @@ function render(): void {
     credits.textContent = app.attributions.join(' · ');
   }
   busy.hidden = !app.busy; busy.textContent = 'Gegevens laden…';
-  sceneEl.classList.toggle('placing', app.mode === 'place');
+  sceneEl.classList.toggle('placing', app.mode !== 'select');
 }
 
 // Bestanden ------------------------------------------------------------------
@@ -311,6 +332,7 @@ addEventListener('dragover', (e) => { if (isFiles(e)) e.preventDefault(); });
 addEventListener('drop', (e) => { if (!isFiles(e)) return; e.preventDefault(); depth = 0; document.body.classList.remove('dropping'); void importFiles([...e.dataTransfer!.files]); });
 addEventListener('keydown', (e) => {
   if ((e.target as HTMLElement).matches('input,select,textarea') || document.querySelector('dialog[open]')) return;
+  if (e.key === 'Escape' && app.screening.picking) { app.screening.togglePicking(); return; }
   if (e.key === 'Escape' && (app.activeModel || app.selection)) { app.activate(null); app.info = null; app.rebuildBuildings(); refresh(); }
   if (e.key === 'Delete') { if (app.activeModel) app.removeModel(app.activeModel); else app.hideSelected(); }
 });

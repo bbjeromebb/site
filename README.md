@@ -22,6 +22,8 @@ npm run dev
 | Gebouwhoogte | In Vlaanderen gemeten uit lidar (oppervlaktemodel min terreinmodel, 90e percentiel), elders uit OpenStreetMap |
 | Eigen gebouwen | IFC, GLB/glTF, OBJ + MTL, DAE, FBX, STL, PLY, 3DS, 3MF, CityJSON, CityGML |
 | Geowebservices | WMS, WMTS, WFS, OGC API Features, ArcGIS REST, XYZ. WFS-vlakken kunnen in 3D op basis van een hoogteveld |
+| Kaartlagen per thema | 50 Vlaamse lagen met één klik: plannen, water, bodem, erfgoed, natuur, historische kaarten, luchtfoto's |
+| Ruimtelijke doorlichting | Oppervlakte en aandeel per zone voor het terrein, kadastrale percelen, een getekend gebied of een vlak uit een kaartlaag. Rapport als afdruk, HTML en CSV |
 | Kaartbestanden | GeoJSON en shapefile (zip) |
 | Analyse | Helling, oriëntatie, kromming, ruwheid, relatieve ligging, natheidsindex, laagtes, afstroming, afstroomgebied, waterpeil, zonuren |
 | Zichten | Perspectief, axonometrie, plan, snede, lagen uiteen |
@@ -36,6 +38,14 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 - Buiten Vlaanderen zijn gebouwhoogtes uit OpenStreetMap vaak geschat; de app vermeldt het aandeel. Gebouwen van na de lidarvlucht van DHMV II krijgen in Vlaanderen ook een geschatte hoogte.
 - Waterpeil en afstroming zijn vereenvoudigd: duikers, riolering en dijken zijn niet meegerekend.
 - Antwoordt OpenStreetMap (Overpass) niet, dan toont de app in Vlaanderen gebouwen, wegbaan en water uit het GRB. Bomen en groen ontbreken dan. De publieke servers van OpenStreetMap, Nominatim en Overpass zijn bedoeld voor beperkt gebruik. Voorzie eigen diensten bij veel bezoekers.
+
+## Ruimtelijke doorlichting
+
+- Werkt enkel in Vlaanderen. Bronnen: Mercator (Departement Omgeving, Onroerend Erfgoed, Natuur en Bos), DOV, VMM en het GRB. De lijst staat in `src/screening/themes.ts`.
+- Het resultaat is louter informatief. De app bepaalt niet welk plan juridisch geldt: een RUP of BPA kan het gewestplan vervangen.
+- RUP-lagen bevatten ook plannen in opmaak en vernietigde plannen. De fase staat daarom bij elk plan.
+- Een laag die niet of onvolledig binnenkomt, staat apart als "Niet opgehaald" en telt niet als "niets gevonden".
+- Oppervlaktes zijn berekend in Lambert 72. Binnen een laag kunnen vlakken elkaar overlappen, waardoor de som boven 100% kan uitkomen.
 
 ## Testen
 

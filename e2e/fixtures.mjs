@@ -86,3 +86,14 @@ ENDSEC;
 END-ISO-10303-21;
 `;
 }
+
+/** Kaartvlakken voor de doorlichting: twee helften van het gebied, of een perceel in het midden. */
+export function zones(name) {
+  const make = (list) => JSON.stringify({ type: 'FeatureCollection', features: list.map(([props, r], i) => ({ type: 'Feature', id: `z.${i}`, properties: props, geometry: { type: 'Polygon', coordinates: [[...r, r[0]]] } })) });
+  const box = (e, n, w, h) => { const [x, y] = lambert(0, 0); return [[x + e, y + n], [x + e + w, y + n], [x + e + w, y + n + h], [x + e, y + n + h]]; };
+  if (/ADP/.test(name)) return make([[{ CAPAKEY: '34022A0001/00_000' }, box(-30, -20, 40, 40)]]);
+  if (/lu_gwp_gv/.test(name)) return make([[{ svnaam: 'woongebieden', fasedatum: '1977-11-04Z' }, box(-2000, -2000, 2010, 4000)], [{ svnaam: 'parkgebieden', fasedatum: '1977-11-04Z' }, box(10, -2000, 1990, 4000)]]);
+  if (/pluviaal/.test(name)) return make([[{ gridcode: 3 }, box(-100, -100, 50, 50)]]);
+  if (/ps_bes_monument/.test(name)) return make([[{ naam: '<b>Testhoeve</b>', geld_start: '2003-10-15Z', url: 'https://inventaris.onroerenderfgoed.be/1' }, box(20, 20, 30, 30)]]);
+  return make([]);
+}
