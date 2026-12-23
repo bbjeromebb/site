@@ -97,3 +97,9 @@ export function zones(name) {
   if (/ps_bes_monument/.test(name)) return make([[{ naam: '<b>Testhoeve</b>', geld_start: '2003-10-15Z', url: 'https://inventaris.onroerenderfgoed.be/1' }, box(20, 20, 30, 30)]]);
   return make([]);
 }
+
+/** Effen kleur per periode; kaarten die het gebied niet dekken zijn doorzichtig. */
+export function period(name) {
+  const colour = /ferraris/.test(name) ? [40, 170, 70, 255] : /popp|vandermaelen|abw/.test(name) ? [190, 60, 50, 255] : /71VL/.test(name) ? [50, 80, 200, 255] : /OMW|OKZ/.test(name) ? [120, 120, 60, 255] : [0, 0, 0, 0];
+  return png(64, 64, () => colour);
+}

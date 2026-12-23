@@ -13,6 +13,7 @@ import { download } from './export/export';
 import { THEMES } from './scene/drape';
 import type { ViewKind } from './scene/viewer';
 import { openDownload } from './ui/download';
+import { swipe, timeBar, timePanel } from './ui/time';
 import { formatArea, openReport } from './ui/screening';
 import { openServices } from './ui/services';
 import { dialog, h, nl, numberField, select, slider, toast, toggle } from './ui/dom';
@@ -26,7 +27,8 @@ const projectInput = h('input', { type: 'file', hidden: true, accept: '.json', i
 const query = h('input', { type: 'search', placeholder: 'Adres, plaats of coördinaten', 'aria-label': 'Zoek een plek' });
 const hits = h('ul', { class: 'hits', hidden: true });
 const top = h('header', { class: 'top' });
-root.append(mapEl, sceneEl, top, left, right, rail, bottom, legendEl, credits, busy, modelInput, projectInput);
+const timeline = h('section', { class: 'timeline', 'aria-label': 'Tijdlijn', hidden: true });
+root.append(mapEl, sceneEl, top, left, right, rail, bottom, timeline, legendEl, credits, busy, modelInput, projectInput);
 
 let phase: 'map' | 'model' = 'map';
 let queued = false;
@@ -167,6 +169,7 @@ function layersPanel(): Node[] {
       app.layers.length > 0 && h('ul', { class: 'layers' }, app.layers.map((l, i) => layerCard(l, i)).reverse()),
       !app.layers.length && h('p', { class: 'muted' }, 'Leg een WMS, WMTS, WFS, OGC API, ArcGIS-dienst of XYZ-kaart over het terrein.'),
       button('Dienst toevoegen', () => openServices(app), 'add')),
+    section('Tijdreis', false, ...timePanel(app)),
     section('Ruimtelijke doorlichting', false, ...studyPanel()),
     section('Terrein', false,
       elevationSelect(),
@@ -277,6 +280,8 @@ function railContent(): Node[] {
     ...(app.viewer.kind === 'section' ? [h('label', { class: 'cut' }, h('span', {}, 'Z ↔ N'), h('input', { type: 'range', min: -98, max: 98, step: 1, value: -app.section, 'aria-label': 'Plaats van de snede', oninput: (e: Event) => { app.section = -Number((e.target as HTMLInputElement).value); app.updateSection(); } }))] : [])];
 }
 
+const divider = swipe(app);
+
 /** Vervangt inhoud zonder de scrollstand of de focus te verliezen. */
 function swap(el: HTMLElement, nodes: Node[]): void {
   const active = document.activeElement;
@@ -303,6 +308,12 @@ function render(): void {
   if (model) {
     swap(right, app.activeModel ? modelPanel() : infoPanel());
     swap(bottom, barContent()); swap(rail, railContent());
+    const era = app.era.active && app.ready;
+    timeline.hidden = !era;
+    document.body.classList.toggle('travel', era);
+    if (era) swap(timeline, timeBar(app));
+    document.body.style.setProperty('--timeline', `${era ? timeline.offsetHeight + 22 : 0}px`);
+    divider.update();
     const l = app.legend;
     legendEl.hidden = !l;
     if (l) legendEl.replaceChildren(h('strong', {}, l.title, l.unit && h('small', {}, l.unit)), h('div', { class: l.categorical ? 'swatches' : 'ramp', style: l.categorical ? '' : `--ramp:linear-gradient(90deg,${l.stops.map((x) => x.color).join(',')})` }, l.stops.map((x) => h('span', { style: `--c:${x.color}` }, x.label))), l.note ? h('small', {}, l.note) : '');
@@ -337,5 +348,6 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Delete') { if (app.activeModel) app.removeModel(app.activeModel); else app.hideSelected(); }
 });
 
+sceneEl.append(divider.el);
 render();
 fitBox();

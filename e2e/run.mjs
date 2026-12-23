@@ -40,6 +40,10 @@ async function openPage(options = {}) {
       if (name.includes('ps_ven') && options.screening?.fail) return route.fulfill({ status: 500, headers: cors });
       return reply('application/json', fx.zones(name));
     }
+    if (/histcart|OKZ|OMW/.test(u.pathname)) {
+      if (options.eraDown?.(q.layers)) return route.fulfill({ status: 404, headers: cors });
+      return reply('image/png', fx.period(q.layers));
+    }
     if (u.pathname.includes('/GRB/wfs')) return reply('application/json', fx.wfsData());
     if (u.host === 'dienst.test' && q.service === 'WFS') return q.request === 'GetCapabilities' ? reply('text/xml', fx.wfsCaps) : reply('application/json', fx.wfsData());
     if (u.host === 's3.amazonaws.com') return reply('image/png', fx.png(256, 256, (x, y) => [128, 15 + Math.floor(x * 8 + y * 4), 0, 255]));
@@ -229,8 +233,78 @@ async function screening() {
   await page.close();
 }
 
+async function era() {
+  let down = false;
+  const { page, seen } = await openPage({ eraDown: (l) => down && /OMW/.test(l) });
+  await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
+  await page.getByRole('button', { name: 'Plan', exact: true }).click();
+  // Gemiddelde kleur van een strook in het 3D-beeld (0 tot 1, van links naar rechts).
+  const colour = (from, to) => page.evaluate(([a, b]) => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const src = document.querySelector('#scene canvas'), c = document.createElement('canvas'); c.width = c.height = 100;
+    const g = c.getContext('2d'); g.drawImage(src, 0, 0, 100, 100);
+    const d = g.getImageData(a * 100, 30, (b - a) * 100, 30).data, s = [0, 0, 0];
+    for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += d[i + k] / (d.length / 4);
+    done(s.map(Math.round));
+  }))), [from, to]);
+  const green = ([r, g, b]) => g > r + 40 && g > b + 20, blue = ([r, , b]) => b > r + 40, neutral = ([r, g, b]) => Math.abs(r - g) < 25 && Math.abs(g - b) < 40;
+  const tag = (side, text) => page.locator(`.${side}-tag`, { hasText: text }).waitFor({ timeout: 20000 });
+  const before = await colour(0.3, 0.7);
+  await page.getByText('Tijdreis', { exact: true }).click();
+  await page.getByRole('button', { name: 'Tijdreis starten' }).click();
+  await tag('left', 'Ferrariskaart'); await page.waitForTimeout(400);
+  check('historische kaart op het terrein', neutral(before) && green(await colour(0.3, 0.7)), `${before} -> ${await colour(0.3, 0.7)}`);
+  const range = page.getByLabel('Periode, tijdlijn');
+  check('periodes zonder kaart weggelaten', (await range.getAttribute('max')) === '24', await range.getAttribute('max'));
+  check('proefopname is klein', seen.some((u) => /LAYERS=pourbus/.test(u) && /WIDTH=9\d/.test(u)) && !seen.some((u) => /LAYERS=pourbus/.test(u) && /WIDTH=\d{4}/.test(u)));
+  check('bron vermeld', /Ferrariskaart, 1771-1778, Digitaal Vlaanderen/.test(await page.locator('.credits').innerText()));
+
+  await page.getByLabel('Twee periodes vergelijken').check(); await page.waitForTimeout(800);
+  const halves = [await colour(0.2, 0.45), await colour(0.55, 0.8)];
+  check('links historisch, rechts vandaag', green(halves[0]) && neutral(halves[1]), halves.join(' / '));
+  await page.screenshot({ path: `${out}15-tijdreis.png` });
+  const grip = page.getByRole('slider', { name: 'Schuiflijn tussen twee periodes' }), g = await grip.boundingBox();
+  await page.mouse.move(g.x + 20, g.y + 20); await page.mouse.down(); await page.mouse.move(g.x + 280, g.y + 20, { steps: 4 }); await page.mouse.up(); await page.waitForTimeout(400);
+  check('schuiflijn versleept', green(await colour(0.55, 0.7)), `${await colour(0.55, 0.7)}`);
+  await grip.press('PageDown'); await grip.press('PageDown'); await grip.press('PageDown');
+  await page.getByLabel('Rechts, tijdlijn').fill('4'); await tag('right', '1971'); await page.waitForTimeout(400);
+  check('twee periodes naast elkaar', green(await colour(0.2, 0.4)) && blue(await colour(0.7, 0.85)), `${await colour(0.2, 0.4)} / ${await colour(0.7, 0.85)}`);
+
+  // Klik op een gebouw dat in deze periode niet getoond wordt: enkel het punt mag verschijnen.
+  const c = await page.locator('#scene canvas').boundingBox();
+  const hit = async () => { for (let i = 0; i < 12; i++) { await page.mouse.click(c.x + c.width * (0.36 + (i % 4) * 0.03), c.y + c.height * (0.4 + Math.floor(i / 4) * 0.05)); await page.waitForTimeout(60); if (await page.getByRole('button', { name: 'Verberg gebouw' }).count()) return true; } return false; };
+  check('verborgen gebouwen niet aanklikbaar', !(await hit()));
+  await page.getByLabel('Gebouwen en bomen van vandaag').check();
+  check('gebouwen op verzoek terug', await hit());
+  await page.getByRole('button', { name: 'Selectie sluiten' }).click();
+  await page.getByLabel('Gebouwen en bomen van vandaag').uncheck();
+
+  await page.getByRole('button', { name: 'Downloaden' }).click();
+  const [png] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'PNG', exact: true }).click()]);
+  await png.saveAs(`${out}tijdreis.png`); check('beeld met periode bewaard', readFileSync(`${out}tijdreis.png`).length > 20000);
+  await page.keyboard.press('Escape');
+  const project = page.waitForEvent('download'); await page.getByRole('button', { name: 'Project bewaren' }).click(); await (await project).saveAs(`${out}tijdreis.json`);
+  const saved = JSON.parse(readFileSync(`${out}tijdreis.json`, 'utf8')).settings.era;
+  check('tijdreis in project', saved.on && saved.compare && saved.left === 'ferraris' && saved.right === 'OKZPAN71VL', JSON.stringify(saved));
+
+  await page.getByLabel('Twee periodes vergelijken').uncheck();
+  down = true;
+  await page.getByLabel('Periode, tijdlijn').fill('10');
+  await page.locator('.timeline .error', { hasText: 'Niet geladen' }).waitFor({ timeout: 10000 });
+  check('mislukte periode laat het juiste opschrift staan', /Ferrariskaart/.test(await page.locator('.left-tag').innerText()));
+  down = false;
+  await page.locator('.timeline').getByRole('button', { name: 'Opnieuw' }).click(); await tag('left', 'Luchtfoto winter');
+  await page.getByLabel('Periode, tijdlijn').fill('22'); await tag('left', '2025');
+  await page.getByRole('button', { name: 'Speel af' }).click(); await tag('left', '2026'); await tag('left', 'Model van vandaag');
+  await page.getByRole('button', { name: 'Speel af' }).waitFor({ timeout: 6000 }); check('afspelen stopt bij vandaag', true);
+  await page.getByRole('button', { name: 'Tijdreis stoppen' }).click(); await page.waitForTimeout(500);
+  check('model hersteld', JSON.stringify(await colour(0.3, 0.7)) === JSON.stringify(before), `${before} / ${await colour(0.3, 0.7)}`);
+  await page.locator('input[type=file]').first().setInputFiles(`${out}tijdreis.json`); await tag('right', '1971');
+  check('tijdreis hersteld uit project', true);
+  await page.close();
+}
+
 const only = process.argv[2];
-const jobs = { main, analysis, fallback, screening };
+const jobs = { main, analysis, fallback, screening, era };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

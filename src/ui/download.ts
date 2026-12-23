@@ -43,7 +43,7 @@ export function openDownload(app: App): void {
         button('SVG', run('SVG', () => new Blob([toSvg(app)], { type: 'image/svg+xml' }), 'svg'))),
       card('GIS', 'Hoogteraster in Web Mercator en gebouwen met hoogte.',
         button('GeoTIFF', run('GeoTIFF', () => toGeoTiff(app), 'tif')), button('GeoJSON', run('GeoJSON', () => new Blob([toGeoJson(app)], { type: 'application/geo+json' }), 'geojson'))),
-      card('Beeld', 'Het huidige zicht, op dubbele schermresolutie.', button('PNG', run('PNG', () => app.viewer.snapshot(2), 'png'))),
+      card('Beeld', 'Het huidige zicht, op dubbele schermresolutie.', button('PNG', run('PNG', () => app.snapshot(2), 'png'))),
       card('Maquette', 'Voor 3D-printen of lasersnijden, op de schaal hieronder.',
         button('STL', run('STL', closed(() => toStl(content, ratio())), 'stl')),
         button('Laser-SVG', run('Laser-SVG', () => { const r = slicePlates(app.hf, ratio(), Number(state.thickness), app.settings.exaggeration); if (r.plates.length < 2) toast('Het reliëf is kleiner dan één plaatdikte. Verhoog de overdrijving of kies dunner materiaal.'); return new Blob([laserSvg(r)], { type: 'image/svg+xml' }); }, 'laser.svg')))),

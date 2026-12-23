@@ -21,6 +21,8 @@ const mix = (a: string, b: string, t: number): number[] => {
 export interface DrapeInput {
   frame: Frame; hf: Heightfield; theme: DrapeTheme; osm: OsmData | null; showOsm: boolean; contours: Contour[] | null;
   overlays: { title: string; canvas: HTMLCanvasElement; opacity: number; smooth: boolean }[];
+  /** Historische kaart of luchtfoto, boven het thema van vandaag en onder de kaartlagen. */
+  period?: { title: string; canvas: HTMLCanvasElement; opacity: number };
   layers: { config: LayerConfig; raster?: HTMLCanvasElement; features?: Feature[] }[];
 }
 export interface DrapePart { title: string; draw: (ctx: CanvasRenderingContext2D) => void }
@@ -66,6 +68,8 @@ export class Drape {
         ctx.globalAlpha = 1;
       },
     });
+    const period = o.period;
+    if (period) parts.push({ title: period.title, draw: (ctx) => { ctx.globalAlpha = period.opacity; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(period.canvas, 0, 0, ctx.canvas.width, ctx.canvas.height); ctx.globalAlpha = 1; } });
     for (const l of o.layers) {
       if (!l.config.visible || (!l.raster && !l.features)) continue;
       parts.push({

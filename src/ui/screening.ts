@@ -66,7 +66,7 @@ const dataUrl = (b: Blob) => new Promise<string>((resolve, reject) => { const f 
 
 export function openReport(app: App): void {
   const file = () => `doorlichting-${app.frame.lat.toFixed(4)}-${app.frame.lon.toFixed(4)}`;
-  const html = async (r: Report) => reportHtml(r, await app.viewer.snapshot(1).then(dataUrl).catch(() => undefined));
+  const html = async (r: Report) => reportHtml(r, await app.snapshot(1).then(dataUrl).catch(() => undefined));
   const holder = h('div', {});
   const add = (x: Result) => {
     const layer = themeLayer(x.theme);

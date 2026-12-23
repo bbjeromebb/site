@@ -17,6 +17,10 @@ export class Viewer {
   spin = 0;
   /** Wordt elke beeldstap aangeroepen; geeft true terug als er getekend moet worden. */
   onTick: ((dt: number) => boolean) | null = null;
+  /** Plaats van de schuiflijn (0 tot 1), of null voor één beeld. */
+  split: number | null = null;
+  /** Past de scène aan voor een kant van de schuiflijn; null herstelt de gewone toestand. */
+  onSide: ((side: 'left' | 'right' | null) => void) | null = null;
   private span = 1000;
   readonly renderer: WebGLRenderer;
   readonly controls: MapControls;
@@ -73,8 +77,26 @@ export class Viewer {
       this.controls.autoRotate = this.spin > 0 && this.kind !== 'plan' && this.kind !== 'section';
       this.controls.autoRotateSpeed = this.spin;
       this.controls.update(dt);
-      if (this.dirty) { this.dirty = false; this.renderer.render(this.scene, this.camera); }
+      if (this.dirty) { this.dirty = false; this.draw(); }
     });
+  }
+
+  private draw(): void {
+    const r = this.renderer;
+    if (this.split === null) { this.onSide?.('left'); r.render(this.scene, this.camera); }
+    else {
+      const { x: w, y: h } = r.getSize(new Vector2()), x = Math.round(w * this.split);
+      r.setScissorTest(true);
+      r.setScissor(0, 0, x, h); this.onSide?.('left'); r.render(this.scene, this.camera);
+      r.setScissor(x, 0, w - x, h); this.onSide?.('right'); r.render(this.scene, this.camera);
+      r.setScissorTest(false);
+    }
+    this.onSide?.(null);
+  }
+  /** Kant van de schuiflijn waar een klik valt. */
+  sideOf(e: PointerEvent): 'left' | 'right' {
+    const r = this.renderer.domElement.getBoundingClientRect();
+    return this.split !== null && (e.clientX - r.left) / r.width > this.split ? 'right' : 'left';
   }
 
   invalidate(): void { this.dirty = true; }
@@ -167,7 +189,7 @@ export class Viewer {
     helper.visible = false;
     this.renderer.setPixelRatio(scale);
     this.renderer.setSize(size.x, size.y);
-    this.renderer.render(this.scene, this.camera);
+    this.draw();
     return new Promise((resolve, reject) => this.renderer.domElement.toBlob((b) => {
       helper.visible = shown;
       this.renderer.setPixelRatio(ratio); this.renderer.setSize(size.x, size.y); this.invalidate();

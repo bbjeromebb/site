@@ -1,4 +1,5 @@
 import type { LayerCandidate } from '../services/types';
+import { PERIODS } from '../time/periods';
 
 type Props = Record<string, unknown>;
 export interface Theme {
@@ -108,13 +109,11 @@ export function themeLayer(t: Theme): LayerCandidate | null {
   return wms(t.title, url.replace(/wfs$/, 'wms'), name, owner);
 }
 
-const HISTORIC: [string, string][] = [['ferraris', 'Ferrariskaart, 1777'], ['vandermaelen', 'Vandermaelen, 1846-1854'], ['popp', 'Popp-kaart, 1842-1879'], ['abw', 'Atlas der Buurtwegen, ca. 1840'], ['frickx', 'Frickx-kaart, 1712'], ['Villaret', 'Villaret-kaart, 1745-1748']];
-const PHOTOS: [string, string][] = [['OMWRGB26VL', '2026'], ['OMWRGB20VL', '2020'], ['OMWRGB15VL', '2015'], ['OMWRGB08_11VL', '2008-2011'], ['OMWRGB00_03VL', '2000-2003']];
-const plain = (c: LayerCandidate): LayerCandidate => ({ ...c, config: { ...c.config, queryable: false, legend: undefined } });
+const periodLayers = (kind: 'kaart' | 'luchtfoto'): LayerCandidate[] => PERIODS.filter((p) => p.kind === kind).map((p) => ({ name: p.config.name, title: p.title, config: p.config }));
 
 /** Lagen die met één klik op het model komen, per thema. */
 export const LIBRARY: { group: string; layers: LayerCandidate[] }[] = [
   ...[...new Set(THEMES.filter((t) => !t.hidden).map((t) => t.group))].map((group) => ({ group, layers: THEMES.filter((t) => t.group === group).map(themeLayer).filter((l): l is LayerCandidate => Boolean(l)) })),
-  { group: 'Historische kaarten', layers: HISTORIC.map(([name, title]) => plain(wms(title, 'https://geo.api.vlaanderen.be/histcart/wms', name, `${title}, Digitaal Vlaanderen`))) },
-  { group: "Luchtfoto's", layers: PHOTOS.map(([name, year]) => plain(wms(`Luchtfoto winter ${year}`, 'https://geo.api.vlaanderen.be/OMW/wms', name, `Orthofoto ${year}, Digitaal Vlaanderen`))) },
+  { group: 'Historische kaarten', layers: periodLayers('kaart') },
+  { group: "Luchtfoto's", layers: periodLayers('luchtfoto') },
 ];

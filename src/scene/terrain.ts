@@ -69,12 +69,16 @@ export class Terrain {
     this.block.geometry = s;
   }
 
-  setTexture(canvas: HTMLCanvasElement, anisotropy: number): void {
-    const m = this.surface.material;
-    if (m.map && m.map.image === canvas) { m.map.needsUpdate = true; return; }
-    m.map?.dispose();
+  private readonly textures: (CanvasTexture | null)[] = [null, null];
+  /** Beeld 0 is het gewone zicht, beeld 1 de rechterkant bij het vergelijken van twee periodes. */
+  setTexture(canvas: HTMLCanvasElement, anisotropy: number, slot = 0): void {
+    const old = this.textures[slot];
+    if (old && old.image === canvas) { old.needsUpdate = true; return; }
+    old?.dispose();
     const t = new CanvasTexture(canvas);
     t.colorSpace = SRGBColorSpace; t.anisotropy = anisotropy;
-    m.map = t; m.needsUpdate = true;
+    this.textures[slot] = t;
+    if (slot === 0) { this.surface.material.map = t; this.surface.material.needsUpdate = true; }
   }
+  useTexture(slot: number): void { this.surface.material.map = this.textures[slot] ?? this.textures[0]; }
 }

@@ -22,7 +22,8 @@ npm run dev
 | Gebouwhoogte | In Vlaanderen gemeten uit lidar (oppervlaktemodel min terreinmodel, 90e percentiel), elders uit OpenStreetMap |
 | Eigen gebouwen | IFC, GLB/glTF, OBJ + MTL, DAE, FBX, STL, PLY, 3DS, 3MF, CityJSON, CityGML |
 | Geowebservices | WMS, WMTS, WFS, OGC API Features, ArcGIS REST, XYZ. WFS-vlakken kunnen in 3D op basis van een hoogteveld |
-| Kaartlagen per thema | 50 Vlaamse lagen met één klik: plannen, water, bodem, erfgoed, natuur, historische kaarten, luchtfoto's |
+| Kaartlagen per thema | 69 Vlaamse lagen met één klik: plannen, water, bodem, erfgoed, natuur, historische kaarten, luchtfoto's |
+| Tijdreis | Historische kaarten en luchtfoto's van 1571 tot nu op het reliëf, met tijdlijn, afspelen en een schuiflijn tussen twee periodes |
 | Ruimtelijke doorlichting | Oppervlakte en aandeel per zone voor het terrein, kadastrale percelen, een getekend gebied of een vlak uit een kaartlaag. Rapport als afdruk, HTML en CSV |
 | Kaartbestanden | GeoJSON en shapefile (zip) |
 | Analyse | Helling, oriëntatie, kromming, ruwheid, relatieve ligging, natheidsindex, laagtes, afstroming, afstroomgebied, waterpeil, zonuren |
@@ -46,6 +47,13 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 - RUP-lagen bevatten ook plannen in opmaak en vernietigde plannen. De fase staat daarom bij elk plan.
 - Een laag die niet of onvolledig binnenkomt, staat apart als "Niet opgehaald" en telt niet als "niets gevonden".
 - Oppervlaktes zijn berekend in Lambert 72. Binnen een laag kunnen vlakken elkaar overlappen, waardoor de som boven 100% kan uitkomen.
+
+## Tijdreis
+
+- Werkt enkel in Vlaanderen. Bron: Digitaal Vlaanderen (historische cartografie, orthofoto's). De lijst staat in `src/time/periods.ts`; voeg daar een nieuwe jaargang toe.
+- Kaarten die het gebied niet dekken, vallen weg na een kleine proefopname.
+- Het reliëf blijft dat van vandaag. Historische kaarten zijn achteraf ingepast, dus de ligging kan merkbaar afwijken.
+- Een bewaard beeld (PNG) krijgt de periode en de bron. Een 3D-export (GLB) neemt de linkse kaart mee, samen met de gebouwen van vandaag.
 
 ## Testen
 
