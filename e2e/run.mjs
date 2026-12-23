@@ -142,7 +142,7 @@ async function main() {
 async function analysis() {
   const { page } = await openPage();
   await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
-  await tab(page, 'Terreinanalyse');
+  await go(page, 'Analyse');
   for (const v of ['slope', 'aspect', 'curvature', 'roughness', 'position', 'wetness', 'ponding', 'sun']) {
     await page.getByLabel('Kaart op het terrein').selectOption(v);
     await page.waitForFunction(() => document.querySelector('.busy').hidden && !document.querySelector('.legend').hidden);
@@ -151,14 +151,14 @@ async function analysis() {
   }
   await page.screenshot({ path: `${out}6-zonuren.png` });
   await page.getByLabel('Kaart op het terrein').selectOption('slope');
-  await page.getByRole('button', { name: 'Afstroomlijnen' }).click(); await page.getByRole('button', { name: 'Waterpeil' }).click();
+  await page.getByLabel('Afstroomlijnen').check(); await page.getByLabel('Waterpeil', { exact: true }).check();
   await page.getByText('gebouwen liggen onder dit peil').waitFor({ timeout: 5000 }); check('waterpeil telt', true);
-  await page.screenshot({ path: `${out}27-balk-analyse.png` }); await page.getByRole('button', { name: 'Waterpeil' }).click(); await page.getByRole('button', { name: 'Bewegende afstroming' }).click(); await tab(page, 'Weergave');
+  await page.screenshot({ path: `${out}27-analyse.png` }); await page.getByLabel('Waterpeil', { exact: true }).uncheck(); await page.getByLabel('Bewegende afstroming').check(); await go(page, 'Weergave');
   await page.getByRole('button', { name: 'Axo' }).click();
   await page.locator('#explode').evaluate((e) => { e.value = '1.5'; e.dispatchEvent(new Event('change')); });
   await page.waitForTimeout(700); await page.screenshot({ path: `${out}7-uiteen.png` });
   await page.locator('#explode').evaluate((e) => { e.value = '0'; e.dispatchEvent(new Event('change')); });
-  await tab(page, 'Zon en schaduw'); await page.getByRole('button', { name: 'Zonnebanen' }).click(); await page.getByRole('button', { name: 'Persp' }).click();
+  await page.getByLabel('Zonnebanen').check(); await page.getByRole('button', { name: 'Persp' }).click();
   await page.waitForTimeout(1500); await page.screenshot({ path: `${out}8-live.png` });
   await page.getByRole('button', { name: 'Snede' }).click(); await page.waitForTimeout(500); await page.screenshot({ path: `${out}9-snede.png` });
   await page.close();
@@ -179,8 +179,10 @@ async function layout() {
   await page.mouse.click(c.x + c.width / 2, c.y + c.height * 0.6); await page.locator('.right').waitFor();
   check('selectie klapt het rapport uit', await page.getByRole('tab', { name: 'Selectie', selected: true }).isVisible());
   await page.keyboard.press('Escape'); await page.locator('.right').waitFor({ state: 'hidden' }); check('rapport klapt weer in na de selectie', true);
-  await tab(page, 'Terreinanalyse'); await page.reload(); await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await page.locator('.right .facts').waitFor({ state: 'attached', timeout: 60000 });
-  check('indeling onthouden', !(await shown('.left')) && !(await shown('.right')) && await page.getByRole('tab', { name: 'Terreinanalyse', selected: true }).isVisible());
+  await page.reload(); await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await page.locator('.right .facts').waitFor({ state: 'attached', timeout: 60000 });
+  check('indeling onthouden', !(await shown('.left')) && !(await shown('.right')));
+  await go(page, 'Weergave'); check('weergave en zon samen', (await titles()) === 'Weergave, Stijl en hoogte, Zon en schaduw', await titles());
+  await go(page, 'Analyse'); check('analyse en doorlichting samen', (await titles()) === 'Analyse, Terreinanalyse, Ruimtelijke doorlichting', await titles());
   await page.close();
   const { page: phone } = await openPage({ viewport: { width: 390, height: 844 } });
   await phone.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(phone);
@@ -225,7 +227,7 @@ async function screening() {
   const state = { fail: true };
   const { page, seen } = await openPage({ screening: state });
   await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
-  await go(page, 'Doorlichting');
+  await go(page, 'Analyse');
   await page.getByRole('button', { name: 'Doorlichting starten' }).click();
   const report = page.locator('.right .report');
   await report.waitFor({ timeout: 30000 });

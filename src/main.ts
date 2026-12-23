@@ -18,7 +18,7 @@ import { askText, drawBar, measurePanel, presenting, viewsPanel, volumePanel, vo
 import { formatArea, studyReport } from './ui/screening';
 import { openSets, openShared } from './ui/sets';
 import { hasSet, isFavourite, readArea, readLink, toggleFavourite } from './services/sets';
-import { GROUPS, icon, isNarrow, loadLayout, REPORT_ICON, storeLayout, type Bar, type Group, type Side } from './ui/layout';
+import { GROUPS, icon, isNarrow, loadLayout, REPORT_ICON, storeLayout, type Group, type Side } from './ui/layout';
 import { openServices } from './ui/services';
 import { dialog, h, nl, numberField, select, slider, toast, toggle } from './ui/dom';
 
@@ -26,14 +26,14 @@ const root = document.getElementById('app')!;
 const mapEl = h('div', { id: 'map' }), sceneEl = h('div', { id: 'scene' });
 const left = h('aside', { class: 'panel left', 'aria-label': 'Lagen en gebied' }), right = h('aside', { class: 'panel right', 'aria-label': 'Rapport en eigenschappen' });
 const nav = h('nav', { class: 'nav', 'aria-label': 'Onderdelen' }), strip = h('button', { class: 'strip', 'aria-label': 'Rapport uitklappen', onclick: () => fold('right', true) }, h('span', { 'aria-hidden': 'true' }, '‹'), h('span', {}, 'Rapport'));
-const bottom = h('div', { class: 'bar' }), rail = h('div', { class: 'rail' }), credits = h('div', { class: 'credits' }), legendEl = h('div', { class: 'legend' }), busy = h('div', { class: 'busy', role: 'status' });
+const rail = h('div', { class: 'rail' }), credits = h('div', { class: 'credits' }), legendEl = h('div', { class: 'legend' }), busy = h('div', { class: 'busy', role: 'status' });
 const modelInput = h('input', { type: 'file', multiple: true, hidden: true, id: 'files', accept: '.glb,.gltf,.bin,.obj,.mtl,.stl,.ply,.dae,.fbx,.3ds,.3mf,.ifc,.json,.cityjson,.gml,.xml,.geojson,.zip,.tif,.tiff,.png,.jpg,.jpeg,.webp' });
 const projectInput = h('input', { type: 'file', hidden: true, accept: '.json', id: 'project' });
 const query = h('input', { type: 'search', placeholder: 'Adres, plaats of coördinaten', 'aria-label': 'Zoek een plek' });
 const hits = h('ul', { class: 'hits', hidden: true });
 const top = h('header', { class: 'top' });
 const timeline = h('section', { class: 'timeline', 'aria-label': 'Tijdlijn', hidden: true });
-root.append(mapEl, sceneEl, top, nav, left, right, strip, rail, bottom, timeline, legendEl, credits, busy, modelInput, projectInput);
+root.append(mapEl, sceneEl, top, nav, left, right, strip, rail, timeline, legendEl, credits, busy, modelInput, projectInput);
 
 let phase: 'map' | 'model' = 'map';
 let queued = false;
@@ -208,7 +208,7 @@ function groupPanel(): Node[] {
   const g = GROUPS.find((x) => x.id === layout.group)!;
   const content = (...nodes: (Node | false)[]) => [h('div', { class: 'content' }, nodes)];
   const body = {
-    context: contextPanel, design: () => content(...volumesPanel(app)), era: () => content(...timePanel(app)), study: () => content(...studyPanel()),
+    context: contextPanel, look: lookPanel, analysis: analysisPanel, design: () => content(...volumesPanel(app)), era: () => content(...timePanel(app)),
     measure: () => [section('Afstandszones', true, ...zonesPanel(app)), section('Meten en notities', true, ...measurePanel(app)), section('Standpunten en presentatie', true, ...viewsPanel(app))],
   }[g.id];
   return [h('div', { class: 'paneltop' }, h('h2', {}, g.title), h('button', { class: 'icon', title: 'Inklappen', 'aria-label': 'Paneel inklappen', onclick: () => fold('left', false) }, '‹')), ...body()];
@@ -285,7 +285,7 @@ function studySide(): Node[] {
   const x = app.screening;
   if (x.report) return studyReport(app);
   if (x.progress) return [h('p', { class: 'muted' }, 'De doorlichting loopt. Het rapport verschijnt hier.')];
-  return [h('p', { class: 'muted' }, 'Nog geen doorlichting voor dit gebied.'), ...(x.available ? [button('Doorlichting instellen', () => { layout.group = 'study'; fold('left', true); })] : [])];
+  return [h('p', { class: 'muted' }, 'Nog geen doorlichting voor dit gebied.'), ...(x.available ? [button('Doorlichting instellen', () => { layout.group = 'analysis'; fold('left', true); })] : [])];
 }
 const SIDES: [Side, string][] = [['selection', 'Selectie'], ['area', 'Gebied'], ['study', 'Doorlichting']];
 function sidePanel(): Node[] {
@@ -312,47 +312,50 @@ function followSelection(): void {
   picked = now;
 }
 
-function barContent(): Node[] {
+const press = (text: string, on: boolean, onclick: () => void) => h('button', { 'aria-pressed': String(on), onclick }, text);
+const analyse = (v: string) => { s().analysis = v as AnalysisKind; app.save(); void app.updateAnalysis(); };
+
+function lookPanel(): Node[] {
   const sun = () => { const p = app.sun; return p.altitude > 0 ? `${nl((p.altitude * 180) / Math.PI)}° hoog` : 'onder'; };
   const clock = (t: number) => `${String(Math.floor(t)).padStart(2, '0')}:${String(Math.floor((t % 1) * 60)).padStart(2, '0')} · ${sun()}`;
   const time = slider({ label: 'Uur', value: s().time, min: 0, max: 23.9, step: 0.1, format: clock, input: (v) => { s().time = v; app.updateSun(); }, commit: () => app.save() });
   app.onTime = () => { time.querySelector('input')!.value = String(s().time); time.querySelector('output')!.textContent = clock(s().time); };
-  const press = (text: string, on: boolean, onclick: () => void) => h('button', { 'aria-pressed': String(on), onclick }, text);
-  const analyse = (v: string) => { s().analysis = v as AnalysisKind; app.save(); void app.updateAnalysis(); };
-  const lines: Record<Bar, () => (Node | false)[]> = {
-    look: () => [
+  return [
+    section('Stijl en hoogte', true,
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Stijl' }, Object.entries(THEMES).map(([k, t]) => press(t.name, s().theme === k, () => { s().theme = k; app.rebuildBuildings(); app.paint(); app.updateSection(); app.save(); refresh(); }))),
       slider({ label: 'Verticaal', value: s().exaggeration, min: 1, max: 5, step: 0.25, format: (v) => `× ${nl(v, 2)}`, commit: (v) => { s().exaggeration = v; app.rebuildTerrain(); app.updateSection(); app.save(); } }),
       slider({ label: 'Lagen uiteen', value: s().explode, min: 0, max: 3, step: 0.25, id: 'explode', format: (v) => (v ? `× ${nl(v, 2)}` : 'uit'), commit: (v) => { s().explode = v; app.paint(); app.setView(app.viewer.kind); } }),
-      press('Draai rond', app.viewer.spin > 0, () => { app.viewer.spin = app.viewer.spin ? 0 : 1.2; refresh(); })],
-    sun: () => [
-      h('label', { class: 'field date' }, h('span', {}, 'Datum'), h('input', { type: 'date', value: s().date, onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v) { s().date = v; app.updateSun(); app.save(); if (s().analysis === 'sun') void app.updateAnalysis(); refresh(); } } })),
+      press('Draai rond', app.viewer.spin > 0, () => { app.viewer.spin = app.viewer.spin ? 0 : 1.2; refresh(); })),
+    section('Zon en schaduw', true,
+      h('label', { class: 'field' }, h('span', {}, 'Datum'), h('input', { type: 'date', value: s().date, onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v) { s().date = v; app.updateSun(); app.save(); if (s().analysis === 'sun') void app.updateAnalysis(); refresh(); } } })),
       time,
-      h('div', { class: 'toggles' }, press(app.playing ? 'Pauze' : 'Speel dag', app.playing, () => { app.playing = !app.playing; app.save(); refresh(); }), press('Zonnebanen', s().sunPaths, () => { s().sunPaths = !s().sunPaths; app.updateSun(); app.save(); refresh(); }),
-        press('Zonurenkaart', s().analysis === 'sun', () => analyse(s().analysis === 'sun' ? 'none' : 'sun')))],
-    analysis: () => [
-      select('Kaart op het terrein', s().analysis, ANALYSES, analyse),
-      s().analysis !== 'none' && slider({ label: 'Dekking', value: s().analysisOpacity, min: 0.2, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%`, commit: (v) => { s().analysisOpacity = v; app.paint(); app.save(); } }),
-      h('div', { class: 'toggles' }, press('Afstroomlijnen', s().streams, () => { s().streams = !s().streams; app.paint(); app.save(); refresh(); }), press('Bewegende afstroming', app.rain.running, () => app.toggleRain()), press('Waterpeil', s().flood, () => { s().flood = !s().flood; app.updateFlood(); refresh(); })),
-    ],
-  };
-  const tabs: [Bar, string][] = [['look', 'Weergave'], ['sun', 'Zon en schaduw'], ['analysis', 'Terreinanalyse']];
-  return [
-    h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Beeld en analyse' }, tabs.map(([k, t]) => h('button', { role: 'tab', 'aria-selected': String(layout.bar === k), onclick: () => { layout.bar = k; bottom.scrollLeft = 0; arrange(); } }, t))),
-    h('div', { class: 'line' }, lines[layout.bar]())];
+      press(app.playing ? 'Pauze' : 'Speel dag', app.playing, () => { app.playing = !app.playing; app.save(); refresh(); }),
+      toggle('Zonnebanen', s().sunPaths, (v) => { s().sunPaths = v; app.updateSun(); app.save(); refresh(); }),
+      toggle('Zonurenkaart', s().analysis === 'sun', (v) => analyse(v ? 'sun' : 'none'))),
+  ];
 }
 
-/** Legende van de analysekaart, met daaronder het waterpeil: beide horen bij wat je op het model ziet. */
+function analysisPanel(): Node[] {
+  const f = s().flood ? app.floodStats() : null;
+  return [
+    section('Terreinanalyse', true,
+      select('Kaart op het terrein', s().analysis, ANALYSES, analyse),
+      s().analysis !== 'none' && slider({ label: 'Dekking', value: s().analysisOpacity, min: 0.2, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%`, commit: (v) => { s().analysisOpacity = v; app.paint(); app.save(); } }),
+      toggle('Afstroomlijnen', s().streams, (v) => { s().streams = v; app.paint(); app.save(); refresh(); }),
+      toggle('Bewegende afstroming', app.rain.running, () => app.toggleRain()),
+      toggle('Waterpeil', s().flood, (v) => { s().flood = v; app.updateFlood(); refresh(); }),
+      f && h('div', { class: 'sub' }, slider({ label: 'Peil', value: s().floodLevel, min: +app.hf.min.toFixed(1), max: +Math.max(app.hf.max, app.hf.min + 0.5).toFixed(1), step: 0.1, format: (v) => `${nl(v, 1)} m`, input: (v) => { s().floodLevel = v; app.updateFlood(); }, commit: () => refresh() }),
+        h('p', { class: 'muted' }, `${nl(f.share * 100, 1)}% van het gebied en ${nl(f.buildings)} gebouwen liggen onder dit peil. Dijken, duikers en stroming zijn niet meegerekend.`))),
+    section('Ruimtelijke doorlichting', true, ...studyPanel()),
+  ];
+}
+
+/** Legende van de analysekaart. */
 function legendContent(): Node[] {
   const l = app.legend, out: Node[] = [];
   if (l) {
     out.push(h('strong', {}, l.title, l.unit && h('small', {}, l.unit)), h('div', { class: l.categorical ? 'swatches' : 'ramp', style: l.categorical ? '' : `--ramp:linear-gradient(90deg,${l.stops.map((x) => x.color).join(',')})` }, l.stops.map((x) => h('span', { style: `--c:${x.color}` }, x.label))));
     if (l.note) out.push(h('small', {}, l.note));
-  }
-  if (s().flood) {
-    const f = app.floodStats();
-    out.push(h('div', { class: 'flood' }, slider({ label: 'Waterpeil', value: s().floodLevel, min: +app.hf.min.toFixed(1), max: +Math.max(app.hf.max, app.hf.min + 0.5).toFixed(1), step: 0.1, format: (v) => `${nl(v, 1)} m`, input: (v) => { s().floodLevel = v; app.updateFlood(); }, commit: () => refresh() }),
-      h('small', {}, `${nl(f.share * 100, 1)}% van het gebied en ${nl(f.buildings)} gebouwen liggen onder dit peil. Dijken, duikers en stroming zijn niet meegerekend.`)));
   }
   return out;
 }
@@ -395,7 +398,7 @@ function render(): void {
   swap(left, model ? groupPanel() : areaPanel());
   if (model) {
     swap(nav, navContent()); swap(right, sidePanel());
-    swap(bottom, barContent()); swap(rail, railContent());
+    swap(rail, railContent());
     const era = app.era.active && app.ready;
     timeline.hidden = !era;
     document.body.classList.toggle('travel', era);
