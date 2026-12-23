@@ -316,26 +316,18 @@ const press = (text: string, on: boolean, onclick: () => void) => h('button', { 
 const analyse = (v: string) => { s().analysis = v as AnalysisKind; app.save(); void app.updateAnalysis(); };
 
 function lookPanel(): Node[] {
+  return [h('div', { class: 'content' },
+      h('div', { class: 'seg', role: 'group', 'aria-label': 'Stijl' }, Object.entries(THEMES).map(([k, t]) => press(t.name, s().theme === k, () => { s().theme = k; app.rebuildBuildings(); app.paint(); app.updateSection(); app.save(); refresh(); }))),
+      slider({ label: 'Verticaal', value: s().exaggeration, min: 1, max: 5, step: 0.25, format: (v) => `× ${nl(v, 2)}`, commit: (v) => { s().exaggeration = v; app.rebuildTerrain(); app.updateSection(); app.save(); } }),
+      slider({ label: 'Lagen uiteen', value: s().explode, min: 0, max: 3, step: 0.25, id: 'explode', format: (v) => (v ? `× ${nl(v, 2)}` : 'uit'), commit: (v) => { s().explode = v; app.paint(); app.setView(app.viewer.kind); } }),
+      press('Draai rond', app.viewer.spin > 0, () => { app.viewer.spin = app.viewer.spin ? 0 : 1.2; refresh(); }))];
+}
+
+function analysisPanel(): Node[] {
   const sun = () => { const p = app.sun; return p.altitude > 0 ? `${nl((p.altitude * 180) / Math.PI)}° hoog` : 'onder'; };
   const clock = (t: number) => `${String(Math.floor(t)).padStart(2, '0')}:${String(Math.floor((t % 1) * 60)).padStart(2, '0')} · ${sun()}`;
   const time = slider({ label: 'Uur', value: s().time, min: 0, max: 23.9, step: 0.1, format: clock, input: (v) => { s().time = v; app.updateSun(); }, commit: () => app.save() });
   app.onTime = () => { time.querySelector('input')!.value = String(s().time); time.querySelector('output')!.textContent = clock(s().time); };
-  return [
-    section('Stijl en hoogte', true,
-      h('div', { class: 'seg', role: 'group', 'aria-label': 'Stijl' }, Object.entries(THEMES).map(([k, t]) => press(t.name, s().theme === k, () => { s().theme = k; app.rebuildBuildings(); app.paint(); app.updateSection(); app.save(); refresh(); }))),
-      slider({ label: 'Verticaal', value: s().exaggeration, min: 1, max: 5, step: 0.25, format: (v) => `× ${nl(v, 2)}`, commit: (v) => { s().exaggeration = v; app.rebuildTerrain(); app.updateSection(); app.save(); } }),
-      slider({ label: 'Lagen uiteen', value: s().explode, min: 0, max: 3, step: 0.25, id: 'explode', format: (v) => (v ? `× ${nl(v, 2)}` : 'uit'), commit: (v) => { s().explode = v; app.paint(); app.setView(app.viewer.kind); } }),
-      press('Draai rond', app.viewer.spin > 0, () => { app.viewer.spin = app.viewer.spin ? 0 : 1.2; refresh(); })),
-    section('Zon en schaduw', true,
-      h('label', { class: 'field' }, h('span', {}, 'Datum'), h('input', { type: 'date', value: s().date, onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v) { s().date = v; app.updateSun(); app.save(); if (s().analysis === 'sun') void app.updateAnalysis(); refresh(); } } })),
-      time,
-      press(app.playing ? 'Pauze' : 'Speel dag', app.playing, () => { app.playing = !app.playing; app.save(); refresh(); }),
-      toggle('Zonnebanen', s().sunPaths, (v) => { s().sunPaths = v; app.updateSun(); app.save(); refresh(); }),
-      toggle('Zonurenkaart', s().analysis === 'sun', (v) => analyse(v ? 'sun' : 'none'))),
-  ];
-}
-
-function analysisPanel(): Node[] {
   const f = s().flood ? app.floodStats() : null;
   return [
     section('Terreinanalyse', true,
@@ -346,6 +338,12 @@ function analysisPanel(): Node[] {
       toggle('Waterpeil', s().flood, (v) => { s().flood = v; app.updateFlood(); refresh(); }),
       f && h('div', { class: 'sub' }, slider({ label: 'Peil', value: s().floodLevel, min: +app.hf.min.toFixed(1), max: +Math.max(app.hf.max, app.hf.min + 0.5).toFixed(1), step: 0.1, format: (v) => `${nl(v, 1)} m`, input: (v) => { s().floodLevel = v; app.updateFlood(); }, commit: () => refresh() }),
         h('p', { class: 'muted' }, `${nl(f.share * 100, 1)}% van het gebied en ${nl(f.buildings)} gebouwen liggen onder dit peil. Dijken, duikers en stroming zijn niet meegerekend.`))),
+    section('Zon en schaduw', true,
+      h('label', { class: 'field' }, h('span', {}, 'Datum'), h('input', { type: 'date', value: s().date, onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v) { s().date = v; app.updateSun(); app.save(); if (s().analysis === 'sun') void app.updateAnalysis(); refresh(); } } })),
+      time,
+      press(app.playing ? 'Pauze' : 'Speel dag', app.playing, () => { app.playing = !app.playing; app.save(); refresh(); }),
+      toggle('Zonnebanen', s().sunPaths, (v) => { s().sunPaths = v; app.updateSun(); app.save(); refresh(); }),
+      toggle('Zonurenkaart', s().analysis === 'sun', (v) => analyse(v ? 'sun' : 'none'))),
     section('Ruimtelijke doorlichting', true, ...studyPanel()),
   ];
 }
@@ -403,7 +401,7 @@ function render(): void {
     timeline.hidden = !era;
     document.body.classList.toggle('travel', era);
     if (era) swap(timeline, timeBar(app));
-    document.body.style.setProperty('--timeline', `${era ? timeline.offsetHeight + 22 : 0}px`);
+    document.body.style.setProperty('--timeline', `${era ? timeline.offsetHeight : 0}px`);
     divider.update(); hint.update();
     const lines = legendContent();
     legendEl.hidden = !lines.length;

@@ -42,10 +42,10 @@ npm run dev
 | Plaats | Inhoud |
 | --- | --- |
 | Links, Context | Eigen 3D-gebouwen, terrein, omgeving uit OpenStreetMap, geowebservices |
-| Links, Weergave | Stijl, verticale schaal, lagen uiteen, zon en schaduw |
-| Links, Ontwerp | Bouwvolumes en varianten |
+| Links, Weergave | Stijl, verticale schaal, lagen uiteen |
 | Links, Meten | Afstandszones, meten en notities, standpunten |
-| Links, Analyse | Terreinanalyse met waterpeil, ruimtelijke doorlichting |
+| Links, Ontwerp | Bouwvolumes en varianten |
+| Links, Analyse | Terreinanalyse met waterpeil, zon en schaduw, ruimtelijke doorlichting |
 | Links, Tijdreis | Historische kaarten en luchtfoto's |
 | Rechts, inklapbaar | Selectie, gebiedsrapport en rapport van de ruimtelijke doorlichting |
 

@@ -158,7 +158,7 @@ async function analysis() {
   await page.locator('#explode').evaluate((e) => { e.value = '1.5'; e.dispatchEvent(new Event('change')); });
   await page.waitForTimeout(700); await page.screenshot({ path: `${out}7-uiteen.png` });
   await page.locator('#explode').evaluate((e) => { e.value = '0'; e.dispatchEvent(new Event('change')); });
-  await page.getByLabel('Zonnebanen').check(); await page.getByRole('button', { name: 'Persp' }).click();
+  await go(page, 'Analyse'); await page.getByLabel('Zonnebanen').check(); await page.getByRole('button', { name: 'Persp' }).click();
   await page.waitForTimeout(1500); await page.screenshot({ path: `${out}8-live.png` });
   await page.getByRole('button', { name: 'Snede' }).click(); await page.waitForTimeout(500); await page.screenshot({ path: `${out}9-snede.png` });
   await page.close();
@@ -170,9 +170,18 @@ async function layout() {
   await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
   const titles = async () => (await page.locator('.left .paneltop h2, .left > details > summary').allInnerTexts()).join(', ');
   check('context samen', (await titles()) === 'Context, Eigen 3D-gebouwen, Terrein, Omgeving uit OpenStreetMap, Geowebservices en kaartlagen', await titles());
+  const [view, source] = await Promise.all(['#scene canvas', '.credits'].map((l) => page.locator(l).boundingBox()));
+  check('bronvermelding onder het model, niet erover', Math.round(view.y + view.height) <= Math.round(source.y), `${view.y + view.height} / ${source.y}`);
   await go(page, 'Meten'); check('meten samen', (await titles()) === 'Meten en presenteren, Afstandszones, Meten en notities, Standpunten en presentatie', await titles());
   const width = async () => (await page.locator('#scene').boundingBox()).width, start = await width();
+  // Een nieuwe maat wist het canvas: deze waarnemer kijkt vlak na die van de app of er al opnieuw getekend is.
+  await page.evaluate(() => {
+    const canvas = document.querySelector('#scene canvas'), t = document.createElement('canvas'), g = t.getContext('2d', { willReadFrequently: true }); t.width = t.height = 1; window.frames3d = [];
+    new ResizeObserver(() => { g.clearRect(0, 0, 1, 1); g.drawImage(canvas, 5, 5, 1, 1, 0, 0, 1, 1); window.frames3d.push(g.getImageData(0, 0, 1, 1).data[3]); }).observe(document.querySelector('#scene'));
+  });
   await page.getByRole('button', { name: 'Rapport inklappen' }).click(); await page.locator('.right').waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => window.frames3d.length > 1); const alpha = await page.evaluate(() => window.frames3d.slice(1));
+  check('geen leeg beeld bij inklappen', alpha.every((a) => a === 255), alpha.join());
   await page.locator('.nav').getByRole('button', { name: 'Meten' }).click(); await page.locator('.left').waitFor({ state: 'hidden' });
   check('beide panelen ingeklapt', (await width()) > start + 500, `${start} -> ${await width()}`);
   const c = await page.locator('#scene canvas').boundingBox();
@@ -181,8 +190,8 @@ async function layout() {
   await page.keyboard.press('Escape'); await page.locator('.right').waitFor({ state: 'hidden' }); check('rapport klapt weer in na de selectie', true);
   await page.reload(); await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await page.locator('.right .facts').waitFor({ state: 'attached', timeout: 60000 });
   check('indeling onthouden', !(await shown('.left')) && !(await shown('.right')));
-  await go(page, 'Weergave'); check('weergave en zon samen', (await titles()) === 'Weergave, Stijl en hoogte, Zon en schaduw', await titles());
-  await go(page, 'Analyse'); check('analyse en doorlichting samen', (await titles()) === 'Analyse, Terreinanalyse, Ruimtelijke doorlichting', await titles());
+  const order = (await page.locator('.nav button:visible').allInnerTexts()).join(', '); check('volgorde van de knoppen', order === 'Context, Weergave, Meten, Ontwerp, Analyse, Tijdreis', order);
+  await go(page, 'Analyse'); check('analyse, zon en doorlichting samen', (await titles()) === 'Analyse, Terreinanalyse, Zon en schaduw, Ruimtelijke doorlichting', await titles());
   await page.close();
   const { page: phone } = await openPage({ viewport: { width: 390, height: 844 } });
   await phone.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(phone);

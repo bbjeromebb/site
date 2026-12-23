@@ -6,9 +6,9 @@ export interface Layout { group: Group; left: boolean; right: boolean; side: Sid
 /** Lijntekeningen op een raster van 24, zonder extra pictogrammenbibliotheek. */
 export const GROUPS: { id: Group; label: string; title: string; icon: string }[] = [
   { id: 'context', label: 'Context', title: 'Context', icon: 'M12 3 3 8l9 5 9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5' },
-  { id: 'look', label: 'Weergave', title: 'Weergave', icon: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4' },
-  { id: 'design', label: 'Ontwerp', title: 'Bouwvolumes en varianten', icon: 'M12 3 4 7.5v9L12 21l8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9' },
+  { id: 'look', label: 'Weergave', title: 'Weergave', icon: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM9 15a2 2 0 1 1 0 4 2 2 0 0 1 0-4z' },
   { id: 'measure', label: 'Meten', title: 'Meten en presenteren', icon: 'M3 16 16 3l5 5L8 21zM7 12l2 2M10 9l3 3M13 6l2 2' },
+  { id: 'design', label: 'Ontwerp', title: 'Bouwvolumes en varianten', icon: 'M12 3 4 7.5v9L12 21l8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9' },
   { id: 'analysis', label: 'Analyse', title: 'Analyse', icon: 'M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13zM15.5 15.5 21 21M8 9h5M8 12h3.5' },
   { id: 'era', label: 'Tijdreis', title: 'Tijdreis', icon: 'M12 7v5l3.5 2M4 5v4h4M4.3 9A8.5 8.5 0 1 1 3.5 13' },
 ];

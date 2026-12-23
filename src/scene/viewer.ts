@@ -79,7 +79,8 @@ export class Viewer {
       if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5) this.onClick?.(e);
       down = null;
     });
-    new ResizeObserver(() => this.resize()).observe(container);
+    // Een nieuwe maat wist het canvas. Meteen tekenen voorkomt een lege flits als een paneel open- of dichtklapt.
+    new ResizeObserver(() => { this.resize(); if (this.dirty) { this.dirty = false; this.draw(); } }).observe(container);
     this.resize();
     let last = performance.now();
     this.renderer.setAnimationLoop((now) => {
