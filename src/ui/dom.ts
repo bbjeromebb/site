@@ -48,6 +48,10 @@ export function numberField(label: string, value: number, step: number, change: 
   }));
 }
 
+export function textField(label: string, value: string, change: (v: string) => void): HTMLElement {
+  return h('label', { class: 'field' }, h('span', {}, label), h('input', { type: 'text', maxlength: 80, value, onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value.trim(); if (v) change(v); } }));
+}
+
 export function dialog(title: string, body: Child, wide = false): HTMLDialogElement {
   const d = h('dialog', { class: wide ? 'wide' : '', 'aria-label': title },
     h('header', {}, h('h2', {}, title), h('button', { class: 'icon', 'aria-label': 'Sluiten', onclick: () => d.close() }, '✕')), h('div', { class: 'body' }, body));

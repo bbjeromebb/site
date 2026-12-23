@@ -47,7 +47,7 @@ export class Screening {
   reset(): void { this.stale(); this.pick.abort(); this.scope = 'all'; this.parts = []; this.draft = []; this.setPicking(false); }
   restore(scope: Scope, parts: Part[]): void { this.reset(); this.scope = scope; this.parts = parts; this.app.paint(); }
   setScope(scope: Scope): void { this.reset(); this.scope = scope; this.setPicking(scope !== 'all'); this.app.paint(); this.app.refresh(); }
-  setPicking(on: boolean): void { this.picking = on; this.app.mode = on ? 'study' : 'select'; }
+  setPicking(on: boolean): void { if (on) this.app.design.cancel(); this.picking = on; this.app.mode = on ? 'study' : this.app.mode === 'study' ? 'select' : this.app.mode; }
   togglePicking(): void { this.setPicking(!this.picking); this.app.refresh(); }
   remove(p: Part): void { this.stale(); this.parts = this.parts.filter((x) => x !== p); this.app.paint(); this.app.refresh(); }
 

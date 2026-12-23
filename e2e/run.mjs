@@ -369,8 +369,152 @@ async function sets() {
   await other.close();
 }
 
+/** Model in bovenaanzicht, met een functie om op meters vanaf het midden te klikken. */
+async function planView() {
+  const { page } = await openPage();
+  await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
+  await page.getByRole('button', { name: 'Plan', exact: true }).click(); await page.waitForTimeout(400);
+  const c = await page.locator('#scene canvas').boundingBox();
+  // Bovenaanzicht: het midden van het beeld is het midden van het gebied.
+  const k = c.height / (1000 * 1.12 * Math.max(1, 1.15 / (c.width / c.height)));
+  const at = (x, z) => [c.x + c.width / 2 + x * k, c.y + c.height / 2 + z * k];
+  const click = async (x, z) => { await page.mouse.move(...at(x, z)); await page.mouse.click(...at(x, z)); await page.waitForTimeout(60); };
+  const open = (t) => page.locator('.left summary', { hasText: t }).first().click();
+  const near = (a, b, tol) => Math.abs(a - b) <= tol, num = (t) => Number((t ?? '').replace(/[^\d,-]/g, '').replace(',', '.'));
+  return { page, at, click, open, near, num, before: Number(await fact(page, 'Gebouwen')) };
+}
+/** Bouwvolumes en varianten. */
+async function design() {
+  const { page, at, click, open, near, num, before } = await planView();
+  await open('Bouwvolumes en varianten');
+  await page.getByRole('button', { name: 'Rechthoek tekenen' }).click();
+  await click(-60, -40); await click(60, -40); await page.mouse.move(...at(60, 40)); await page.waitForTimeout(120);
+  check('maten tijdens het tekenen', /1\d\d,\d × [78]\d,\d m/.test(await page.locator('.hint output').innerText()), await page.locator('.hint output').innerText());
+  await page.screenshot({ path: `${out}23-tekenen.png` });
+  await click(60, 40);
+  await page.getByRole('heading', { name: 'Volume 1' }).waitFor();
+  check('grondvlak van het volume', near(num(await fact(page, 'Grondvlak')), 9600, 250), await fact(page, 'Grondvlak'));
+  check('vloeroppervlakte volgt de bouwlagen', near(num(await fact(page, 'Bruto vloeroppervlakte')), 3 * num(await fact(page, 'Grondvlak')), 3));
+  await page.getByLabel('Bouwlagen').fill('5'); await page.getByLabel('Bouwlagen').press('Tab');
+  await page.getByLabel('Dakvorm').selectOption('gable'); await page.getByLabel('Dakhoogte, m').fill('8'); await page.getByLabel('Dakhoogte, m').press('Tab');
+  check('hoogte met zadeldak', (await fact(page, 'Totale hoogte')) === '23,0 m', await fact(page, 'Totale hoogte'));
+  await page.keyboard.press('Escape'); await page.locator('.right h2', { hasText: 'Gebiedsrapport' }).waitFor();
+  const inA = Number(await fact(page, 'Gebouwen'));
+  check('bestaande gebouwen onder het volume verdwijnen', inA < before, `${before} -> ${inA}`);
+  check('schets staat bij het beeld', (await page.locator('.left-tag').innerText()) === 'Variant A (schets)');
+
+  await page.getByRole('button', { name: 'Variant kopiëren' }).click();
+  await page.getByRole('button', { name: 'Volume 1 verwijderen' }).click();
+  await page.getByRole('button', { name: 'Vrije vorm tekenen' }).click();
+  await click(100, 100); await click(180, 100); await click(100, 180); await click(180, 180); await page.getByRole('button', { name: 'Klaar' }).click();
+  await page.locator('.toast.error', { hasText: 'kruist zichzelf' }).waitFor(); check('kruisende omtrek geweigerd', true);
+  await page.keyboard.press('Backspace'); await page.keyboard.press('Backspace');
+  await click(180, 180); await click(100, 180); await click(100, 100);
+  await page.getByRole('heading', { name: 'Volume 1' }).waitFor(); check('sluiten op het eerste punt', near(num(await fact(page, 'Grondvlak')), 6400, 250), await fact(page, 'Grondvlak'));
+  await page.keyboard.press('Escape');
+
+  // Links de lege middenplek in variant B, rechts het volume uit variant A.
+  await page.getByLabel('Vergelijken met een schuiflijn').check();
+  await page.getByLabel('Rechts van de lijn').selectOption({ label: 'Variant A' }); await page.waitForTimeout(500);
+  check('opschrift per kant', (await page.locator('.left-tag').innerText()) === 'Variant B (schets)' && (await page.locator('.right-tag').innerText()) === 'Variant A (schets)');
+  const pixel = (x, z) => page.evaluate(([px, py]) => { const src = document.querySelector('#scene canvas'), r = src.getBoundingClientRect(), t = document.createElement('canvas'); t.width = t.height = 1; const g = t.getContext('2d'); const s = src.width / r.width; g.drawImage(src, (px - r.left) * s, (py - r.top) * s, 1, 1, 0, 0, 1, 1); return [...g.getImageData(0, 0, 1, 1).data].slice(0, 3); }, at(x, z));
+  const warm = ([r, , b]) => r - b > 45, l = await pixel(-30, 25), rr = await pixel(30, 25);
+  check('volume enkel aan de kant van zijn variant', !warm(l) && warm(rr), `${l} / ${rr}`);
+  await click(30, 25); check('volume rechts aanklikbaar', (await page.locator('.right p.muted').first().innerText()).startsWith('Variant A'));
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Persp' }).click(); await page.waitForTimeout(500);
+  await page.screenshot({ path: `${out}24-varianten.png` });
+  await page.getByRole('button', { name: 'Downloaden' }).click();
+  const [png] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'PNG', exact: true }).click()]); await png.saveAs(`${out}varianten.png`);
+  const [geo] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'GeoJSON', exact: true }).click()]);
+  const sketches = JSON.parse(readFileSync(await geo.path())).features.filter((f) => f.properties.status === 'schets');
+  check('export met het volume van de linkse variant', sketches.length === 1 && sketches[0].properties.variant === 'Variant B', JSON.stringify(sketches[0]?.properties));
+  await page.keyboard.press('Escape');
+
+  await page.getByText('Tijdreis', { exact: true }).click(); await page.getByRole('button', { name: 'Tijdreis starten' }).click();
+  await page.locator('.left-tag', { hasText: 'Ferrariskaart' }).waitFor({ timeout: 20000 });
+  check('historische kaart onder beide varianten', /Ferraris.*Variant B/.test(await page.locator('.left-tag').innerText()) && /Ferraris.*Variant A/.test(await page.locator('.right-tag').innerText()));
+  await page.getByLabel('Twee periodes vergelijken').check(); await page.waitForTimeout(500);
+  check('een vergelijking tegelijk', !(await page.getByLabel('Vergelijken met een schuiflijn').isChecked()));
+  await page.getByLabel('Twee periodes vergelijken').uncheck(); await page.getByRole('button', { name: 'Tijdreis stoppen' }).click();
+  await page.getByLabel('Toestand in het model').selectOption(''); await page.waitForTimeout(300);
+  check('bestaande toestand ongewijzigd', Number(await fact(page, 'Gebouwen')) === before && !(await page.locator('.left-tag').isVisible()), await fact(page, 'Gebouwen'));
+
+  await page.close();
+}
+/** Afstandszones, metingen, notities en standpunten, met twee varianten. */
+async function survey() {
+  const { page, click, open, near, num, before } = await planView();
+  await open('Bouwvolumes en varianten');
+  await page.getByRole('button', { name: 'Rechthoek tekenen' }).click(); for (const p of [[-60, -40], [60, -40], [60, 40]]) await click(...p);
+  await page.getByRole('heading', { name: 'Volume 1' }).waitFor(); await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Nieuwe variant' }).click(); await page.getByLabel('Toestand in het model').selectOption(''); await page.waitForTimeout(300);
+  await open('Meten en notities');
+  await page.getByRole('button', { name: 'Afstand', exact: true }).click(); await click(-200, 0); await click(200, 0); await click(200, 0);
+  const row = (t) => page.locator('.left .list li', { hasText: t });
+  await row('Afstand').waitFor(); const length = num((await row('Afstand').locator('small').innerText()).split(' m')[0]);
+  check('afstand gemeten', near(length, 400, 4), String(length));
+  await page.getByRole('button', { name: 'Oppervlakte', exact: true }).click(); for (const p of [[-300, -300], [-200, -300], [-200, -200], [-300, -200]]) await click(...p); await page.keyboard.press('Enter');
+  await row('Oppervlakte').waitFor(); check('oppervlakte gemeten', /^(0,9\d|1,0\d) ha/.test(await row('Oppervlakte').locator('small').innerText()), await row('Oppervlakte').locator('small').innerText());
+  await page.getByRole('button', { name: 'Notitie', exact: true }).click(); await click(-150, 150);
+  await page.locator('dialog textarea').fill('Groene as'); await page.locator('dialog textarea').press('Enter'); await row('Groene as').waitFor(); check('notitie geplaatst', true);
+
+  await open('Afstandszones');
+  await page.getByRole('button', { name: 'Rond een punt' }).click(); await click(0, 0);
+  const zone = page.locator('.left .layer', { hasText: 'Punt' }); await zone.waitFor();
+  const counted = async () => (await zone.locator('dd').first().innerText()).match(/\d+/g).map(Number);
+  const wide = await counted();
+  await zone.getByLabel('Afstand, m').fill('150'); await zone.getByLabel('Afstand, m').press('Tab'); await page.waitForTimeout(400);
+  const tight = await counted();
+  check('zone telt gebouwen', wide[1] === before && tight[0] > 0 && tight[0] < wide[0], `${wide} / ${tight}`);
+  await page.waitForTimeout(300); await page.screenshot({ path: `${out}25-zone-meten.png` });
+  await zone.getByLabel('Afstand, m').fill('700'); await zone.getByLabel('Afstand, m').press('Tab');
+  await zone.getByText('loopt buiten het model').waitFor(); check('waarschuwing buiten het model', true);
+  await zone.getByLabel('Afstand, m').fill('150'); await zone.getByLabel('Afstand, m').press('Tab');
+
+  // Gebouw uit de testdata met hoekpunten (102, 12) en (145, 34), zie fixtures.
+  await page.getByRole('button', { name: 'Rond een object' }).click();
+  await click(123, -23); await page.waitForTimeout(200);
+  check('zone rond een gebouw', (await page.locator('.left .layer small', { hasText: /^Gebouw$/ }).count()) === 1);
+  await page.getByRole('button', { name: 'Dienst toevoegen' }).click(); await page.getByLabel('Adres van de dienst').fill('https://dienst.test/ows?service=WFS');
+  await page.getByRole('button', { name: 'Lagen ophalen' }).click(); await page.getByRole('button', { name: 'Toevoegen', exact: true }).click(); await page.getByRole('button', { name: 'Sluiten', exact: true }).click();
+  await page.locator('.layer.ready', { hasText: 'Testgebouwen 3D' }).waitFor({ timeout: 20000 });
+  await page.getByLabel('Rond alle objecten van een laag').selectOption({ label: 'Testgebouwen 3D' });
+  await page.locator('.left .layer small', { hasText: '2 objecten uit Testgebouwen 3D' }).waitFor(); check('zone rond alle objecten van een laag', true);
+  await page.getByLabel('Toestand in het model').selectOption({ label: 'Variant B' }); await page.waitForTimeout(200);
+  const shown = Number(await fact(page, 'Gebouwen')); await click(-45, 45);
+  await page.getByRole('button', { name: 'Slopen in Variant B' }).click(); await page.waitForTimeout(200);
+  const left = Number(await fact(page, 'Gebouwen'));
+  await page.getByLabel('Toestand in het model').selectOption(''); await page.waitForTimeout(200);
+  check('gebouw enkel gesloopt in de variant', left === shown - 1 && Number(await fact(page, 'Gebouwen')) === shown, `${shown} -> ${left}`);
+
+  await open('Standpunten en presentatie');
+  await page.getByRole('button', { name: 'Huidig zicht bewaren' }).click();
+  await page.getByRole('button', { name: 'Persp' }).click();
+  await page.getByLabel('Toestand in het model').selectOption({ label: 'Variant A' });
+  await page.getByRole('button', { name: 'Huidig zicht bewaren' }).click();
+  await row('Standpunt 1').locator('.link').click(); await page.waitForTimeout(600);
+  check('standpunt herstelt zicht en variant', (await page.getByRole('button', { name: 'Plan', exact: true }).getAttribute('aria-pressed')) === 'true' && (await page.getByLabel('Toestand in het model').inputValue()) === '');
+  await page.getByRole('button', { name: 'Presentatie starten' }).click(); await page.waitForTimeout(500);
+  check('presentatie schermvullend', (await page.locator('#scene').boundingBox()).width === 1440 && !(await page.locator('.left').isVisible()));
+  await page.keyboard.press('ArrowRight'); await page.waitForTimeout(700);
+  check('volgend standpunt', (await page.locator('.show').innerText()).includes('2 van 2') && (await page.locator('.left-tag').innerText()) === 'Variant A (schets)');
+  await page.screenshot({ path: `${out}26-presentatie.png` });
+  await page.keyboard.press('Escape'); await page.locator('.left').waitFor(); check('presentatie gesloten', (await page.locator('.show').count()) === 0);
+
+  const saved = page.waitForEvent('download'); await page.getByRole('button', { name: 'Project bewaren' }).click(); await (await saved).saveAs(`${out}ontwerp.json`);
+  await page.reload(); await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
+  check('ontwerp blijft in de browser', (await page.getByLabel('Toestand in het model').locator('option').count()) === 3);
+  await page.close();
+  const { page: other } = await openPage();
+  await other.locator('#project').setInputFiles(`${out}ontwerp.json`); await idle(other);
+  await other.locator('.left summary', { hasText: 'Bouwvolumes' }).click(); await other.locator('.left summary', { hasText: 'Meten' }).click(); await other.locator('.left summary', { hasText: 'Standpunten' }).click();
+  check('ontwerp uit projectbestand', (await other.locator('.left .list li').count()) === 6 && (await other.locator('.left-tag').innerText()) === 'Variant A (schets)', String(await other.locator('.left .list li').count()));
+  await other.close();
+}
+
 const only = process.argv[2];
-const jobs = { main, analysis, fallback, screening, era, sets };
+const jobs = { main, analysis, fallback, screening, era, sets, design, survey };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

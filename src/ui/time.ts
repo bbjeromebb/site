@@ -46,10 +46,10 @@ export function timeBar(app: App): Node[] {
   return [row('left'), ...(t.settings.compare ? [row('right')] : [])];
 }
 
-/** Schuiflijn over het model met de naam van de periode aan elke kant. */
+/** Schuiflijn over het model, met aan elke kant de naam van de periode of variant. */
 export function swipe(app: App): { el: HTMLElement; update: () => void } {
   const left = h('span', { class: 'tag left-tag' }), right = h('span', { class: 'tag right-tag' });
-  const grip = h('button', { class: 'grip', role: 'slider', 'aria-label': 'Schuiflijn tussen twee periodes', 'aria-valuemin': 0, 'aria-valuemax': 100 }, '⇔');
+  const grip = h('button', { class: 'grip', role: 'slider', 'aria-valuemin': 0, 'aria-valuemax': 100 }, '⇔');
   const line = h('div', { class: 'swipe' }, left, right, grip);
   const el = h('div', { class: 'swipes', hidden: true }, line);
   const set = (v: number) => {
@@ -60,12 +60,12 @@ export function swipe(app: App): { el: HTMLElement; update: () => void } {
   grip.addEventListener('pointerdown', (e) => { grip.setPointerCapture(e.pointerId); });
   grip.addEventListener('pointermove', (e) => { if (grip.hasPointerCapture(e.pointerId)) { const r = el.getBoundingClientRect(); set((e.clientX - r.left) / r.width); } });
   grip.addEventListener('pointerup', () => app.save());
-  grip.addEventListener('keydown', (e) => { const d = { ArrowLeft: -0.02, ArrowRight: 0.02, PageDown: -0.1, PageUp: 0.1 }[e.key]; if (d) { e.preventDefault(); set(app.settings.era.split + d); app.save(); } });
+  grip.addEventListener('keydown', (e) => { const d = { ArrowLeft: -0.02, ArrowRight: 0.02, PageDown: -0.1, PageUp: 0.1 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); set(app.settings.era.split + d); app.save(); } });
   return { el, update: () => {
-    const t = app.era;
-    el.hidden = !t.active || !app.ready;
-    el.classList.toggle('single', !t.comparing);
-    left.textContent = t.title('left'); right.textContent = t.title('right');
-    if (t.comparing) set(t.settings.split); else line.style.left = '0';
+    left.textContent = app.caption('left'); right.textContent = app.caption('right');
+    el.hidden = !left.textContent || !app.ready;
+    el.classList.toggle('single', !app.comparing);
+    grip.setAttribute('aria-label', `Schuiflijn tussen twee ${app.design.comparing ? 'varianten' : 'periodes'}`);
+    if (app.comparing) set(app.settings.era.split); else line.style.left = '0';
   } };
 }

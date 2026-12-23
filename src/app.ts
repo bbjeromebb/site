@@ -1,15 +1,18 @@
-import { BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, FrontSide, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, SRGBColorSpace, Sprite, SpriteMaterial, Vector3, type Object3D } from 'three';
+import { BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, FrontSide, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, SRGBColorSpace, Sprite, SpriteMaterial, Vector3, type Intersection, type Object3D } from 'three';
 import { catchment, colorize, derive, hydrology, legendFor, streams, sunHours, type AnalysisKind, type Hydrology, type Legend } from './geo/analysis';
 import { autoInterval, buildContours, type Contour } from './geo/contours';
 import { DHMV_DSM, DHMV_SOURCE, DHMV_WCS, heightfieldFromGeoTiff, inFlanders, loadTerrarium, loadWcs, type WcsConfig } from './geo/elevation';
 import { Frame, fromLonLat, toLonLat } from './geo/frame';
 import { flatHeightfield, type Heightfield } from './geo/heightfield';
-import { loadOsm, measureHeight, pointInRing, type Building, type OsmData } from './data/osm';
+import { loadOsm, measureHeight, pointInRing, type Building, type OsmData, type Ring } from './data/osm';
 import { loadGrb, onBlock, scenePolygons } from './data/grb';
 import { extensionOf, isSidecar, MODEL_EXTENSIONS, readModel } from './models/load';
 import { ModelItem } from './models/item';
 import { BuildingMesh, buildingsUnder } from './scene/buildings';
 import { Drape, THEMES, type DrapePart } from './scene/drape';
+import { annotate } from './scene/annotate';
+import { readDesign, type DesignData } from './design/data';
+import { Design } from './design/design';
 import { RainFlow, SunPaths } from './scene/live';
 import { TreeMesh, plantTrees, type Tree } from './scene/trees';
 import { sunPosition } from './scene/sun';
@@ -41,12 +44,15 @@ export const defaults = (): Settings => ({
 export interface LayerState {
   config: LayerConfig; status: 'idle' | 'loading' | 'ready' | 'error'; message?: string;
   raster?: HTMLCanvasElement; features?: Feature[]; fileFeatures?: Feature[]; attributes?: string[]; mesh?: BuildingMesh;
+  /** Zelfde laag, rechts van de schuiflijn tussen varianten. */
+  twin?: BuildingMesh;
 }
 interface StoredFile { name: string; data: string }
 interface ProjectFile {
   app: 'terreinmodel'; version: 1; settings: Settings; hidden: string[]; edits: Record<string, number>; layers: (LayerConfig & { features?: Feature[] })[];
   study?: { scope: Scope; parts: Part[] };
-  models: { files: StoredFile[]; scale: number; up: 'y' | 'z'; offset: number; placement: 'ground' | 'absolute'; white: boolean; replaceBelow: boolean; lon: number; lat: number; rotation: number }[];
+  design?: DesignData;
+  models: { files: StoredFile[]; scale: number; up: 'y' | 'z'; offset: number; placement: 'ground' | 'absolute'; white: boolean; replaceBelow: boolean; lon: number; lat: number; rotation: number; variant?: string }[];
 }
 export interface Selection { type: 'building'; building: Building; source: string }
 export interface InfoResult { lon: number; lat: number; lambert: [number, number]; elevation: number; slope: number; layers: { title: string; text: string }[]; pending: boolean }
@@ -69,9 +75,10 @@ export class App {
   selection: Selection | null = null;
   activeModel: ModelItem | null = null;
   info: InfoResult | null = null;
-  mode: 'select' | 'place' | 'study' = 'select';
+  mode: 'select' | 'place' | 'study' | 'tool' = 'select';
   readonly screening = new Screening(this);
   readonly era = new TimeTravel(this);
+  readonly design: Design;
   ready = false;
   busy = 0;
   readonly viewer: Viewer;
@@ -82,6 +89,10 @@ export class App {
   private elevationFile: { buffer: ArrayBuffer; name: string } | null = null;
   private readonly files = new Map<string, File[]>();
   private readonly osmMesh = new BuildingMesh('gebouwen');
+  /** Gebouwen en bomen rechts van de schuiflijn tussen varianten; enkel zichtbaar tijdens het tekenen van die kant. */
+  private readonly twin = new Group();
+  private readonly osmTwin = new BuildingMesh('gebouwen');
+  private readonly treeTwin = new TreeMesh();
   private readonly drape: Drape;
   private second: Drape | null = null;
   trees: Tree[] = [];
@@ -107,15 +118,19 @@ export class App {
     this.drape = new Drape(Math.min(4096, this.viewer.renderer.capabilities.maxTextureSize));
     this.frame = new Frame(this.settings.lon, this.settings.lat, this.settings.size);
     this.raw = this.hf = flatHeightfield(this.settings.size);
-    this.viewer.content.add(this.osmMesh.mesh, this.treeMesh.mesh);
+    this.design = new Design(this);
+    this.twin.add(this.osmTwin.mesh, this.treeTwin.mesh); this.twin.visible = false;
+    this.viewer.content.add(this.osmMesh.mesh, this.treeMesh.mesh, this.design.group);
     this.cap.visible = this.flood.visible = false;
     this.cap.name = 'snedevlak'; this.flood.name = 'waterpeil';
-    this.viewer.scene.add(this.plates, this.rain.lines, this.paths.group, this.cap, this.flood, this.screening.outline);
+    this.viewer.scene.add(this.plates, this.rain.lines, this.paths.group, this.cap, this.flood, this.screening.outline, this.twin, this.design.overlay.group, this.design.draft.group);
     this.viewer.onSide = (side) => this.dress(side);
+    this.viewer.onFrame = () => { this.design.overlay.fit(this.viewer); this.design.draft.fit(this.viewer); };
+    this.viewer.onMove = (e) => { this.pointer = this.mode === 'tool' ? e : null; };
     this.viewer.onTick = (dt) => this.tick(dt);
     this.viewer.onClick = (e) => void this.click(e);
-    this.viewer.gizmo.addEventListener('objectChange', () => { if (this.activeModel) this.settle(this.activeModel); });
-    this.viewer.gizmo.addEventListener('mouseUp', () => { this.rebuildBuildings(); this.changed(); });
+    this.viewer.gizmo.addEventListener('objectChange', () => { if (this.activeModel) this.settle(this.activeModel); else this.design.drag(); });
+    this.viewer.gizmo.addEventListener('mouseUp', () => { if (this.activeModel) { this.rebuildBuildings(); this.changed(); } else this.design.drop(); });
   }
 
   // Gebied en terrein -------------------------------------------------------
@@ -131,7 +146,7 @@ export class App {
     if (moved) {
       // Opgeladen gebouwen blijven op hun geografische plek staan.
       for (const m of this.models) { const [lon, lat] = previous.toLonLat(m.object.position.x, m.object.position.z); const [x, z] = this.frame.toScene(lon, lat); m.object.position.x = x; m.object.position.z = z; }
-      this.surface = null; this.heights.clear(); this.screening.reset(); this.era.reset();
+      this.surface = null; this.heights.clear(); this.design.cancel(); this.design.select(null); this.screening.reset(); this.era.reset();
       this.osm = null; this.trees = []; this.selection = null; this.info = null; this.basin = null;
       for (const l of this.layers) { l.raster = undefined; l.features = undefined; this.dropMesh(l); }
     }
@@ -240,12 +255,12 @@ export class App {
 
   // Gebouwen ----------------------------------------------------------------
 
-  private groundY = (x: number, z: number) => this.viewer.terrain.y(x, z);
+  readonly groundY = (x: number, z: number) => this.viewer.terrain.y(x, z);
   private absoluteY = (e: number) => (e - this.hf.min) * this.settings.exaggeration;
 
-  visibleBuildings(): Building[] {
+  visibleBuildings(variant = this.design.data.active): Building[] {
     if (!this.osm || !this.settings.buildings) return [];
-    const replaced = this.replaced(this.osm.buildings);
+    const replaced = this.replaced(this.osm.buildings, variant);
     return this.osm.buildings.filter((b) => !this.hidden.has(b.id) && !replaced.has(b.id)).map((b) => {
       if (this.edits[b.id]) return { ...b, height: this.edits[b.id], estimated: false };
       const h = b.estimated ? this.measure(b.id, b.polygons) : null;
@@ -269,18 +284,33 @@ export class App {
     else if (this.canMeasure) { x.attribute = MEASURED; x.enabled = /gebouw|building|\bGB[GA]\b/i.test(`${l.config.title} ${l.config.name}`); }
     if (x.enabled && this.settings.buildings && this.osm?.buildings.length) { this.settings.buildings = false; this.notify(`De gebouwen uit ${this.osm.source === 'grb' ? 'het GRB' : 'OpenStreetMap'} staan nu uit, omdat ${l.config.title} ze vervangt. Zet ze terug aan onder "Omgeving uit OpenStreetMap".`); }
   }
-  private replaced(list: Building[]): Set<string> {
-    const out = new Set<string>();
-    for (const m of this.models) if (m.replaceBelow && m.object.visible) for (const id of buildingsUnder(list, m.footprint())) out.add(id);
+  /** Hoort het model bij deze toestand? */
+  inVariant(m: ModelItem, variant: string): boolean { return m.shown && (!m.variant || m.variant === variant); }
+  /** Grondvlakken waaronder bestaande gebouwen en bomen verdwijnen. */
+  private prints(variant: string): Ring[] {
+    return [...this.models.filter((m) => m.replaceBelow && this.inVariant(m, variant)).map((m) => m.footprint()), ...this.design.volumes(variant).filter((q) => q.replace).map((q) => this.design.ring(q))];
+  }
+  private replaced(list: Building[], variant: string): Set<string> {
+    const out = new Set<string>(this.design.variant(variant)?.removed);
+    for (const r of this.prints(variant)) for (const id of buildingsUnder(list, r)) out.add(id);
     return out;
   }
+  /** Bestaande gebouwen die nu in het model staan. */
+  shownBuildings(): Building[] { return this.osmMesh.ranges.map((r) => r.building); }
   rebuildBuildings(): void {
     if (!this.ready) return;
     const color = THEMES[this.settings.theme].building;
-    this.osmMesh.update(this.visibleBuildings(), this.groundY, this.absoluteY, color, this.selection?.building.id ?? null);
-    for (const l of this.layers) if (l.mesh) this.rebuildExtrusion(l);
-    const prints = this.models.filter((m) => m.replaceBelow).map((m) => m.footprint());
-    this.treeMesh.update(this.settings.trees ? this.trees.filter((t) => !prints.some((f) => pointInRing(t.x, t.z, f))) : [], this.groundY, THEMES[this.settings.theme].tree);
+    const { data, comparing } = this.design, tints = this.design.tints();
+    for (const m of this.models) m.object.visible = this.inVariant(m, data.active);
+    const fill = (mesh: BuildingMesh, trees: TreeMesh, variant: string) => {
+      mesh.update(this.visibleBuildings(variant), this.groundY, this.absoluteY, color, this.selection?.building.id ?? null, tints);
+      const prints = this.prints(variant);
+      trees.update(this.settings.trees ? this.trees.filter((t) => !prints.some((f) => pointInRing(t.x, t.z, f))) : [], this.groundY, THEMES[this.settings.theme].tree);
+    };
+    fill(this.osmMesh, this.treeMesh, data.active);
+    if (comparing) fill(this.osmTwin, this.treeTwin, data.other);
+    for (const l of this.layers) if (l.mesh) this.rebuildExtrusion(l, tints);
+    this.design.rebuildVolumes();
     this.lift();
     this.viewer.invalidate();
   }
@@ -360,7 +390,7 @@ export class App {
   activate(item: ModelItem | null): void {
     this.activeModel = item;
     this.selection = null;
-    if (item) { this.viewer.gizmo.attach(item.object); this.setGizmo('translate'); } else { this.viewer.gizmo.detach(); this.mode = 'select'; }
+    if (item) { this.design.select(null); this.viewer.gizmo.attach(item.object); this.setGizmo('translate'); } else { if (!this.design.selected) this.viewer.gizmo.detach(); if (this.mode === 'place') this.mode = 'select'; }
     this.viewer.invalidate(); this.changed();
   }
   setGizmo(mode: 'translate' | 'rotate'): void {
@@ -450,9 +480,12 @@ export class App {
     this.layers.splice(i, 1); this.layers.splice(j, 0, l);
     this.paint(); this.save(); this.changed();
   }
-  private dropMesh(l: LayerState): void { if (l.mesh) { this.viewer.content.remove(l.mesh.mesh); l.mesh.dispose(); l.mesh = undefined; } }
+  private dropMesh(l: LayerState): void {
+    if (l.mesh) { this.viewer.content.remove(l.mesh.mesh); l.mesh.dispose(); l.mesh = undefined; }
+    if (l.twin) { this.twin.remove(l.twin.mesh); l.twin.dispose(); l.twin = undefined; }
+  }
 
-  rebuildExtrusion(l: LayerState): void {
+  rebuildExtrusion(l: LayerState, tints = this.design.tints()): void {
     // Een laag kan sneller binnen zijn dan het terrein; rebuildTerrain trekt ze dan alsnog op.
     if (!this.ready) return;
     const x = l.config.extrude;
@@ -472,8 +505,15 @@ export class App {
       });
     });
     if (!l.mesh) { l.mesh = new BuildingMesh(l.config.title); this.viewer.content.add(l.mesh.mesh); }
-    const replaced = this.replaced(buildings);
-    l.mesh.update(buildings.filter((b) => !this.hidden.has(b.id) && !replaced.has(b.id)), this.groundY, this.absoluteY, THEMES[this.settings.theme].building, this.selection?.building.id ?? null);
+    const fill = (mesh: BuildingMesh, variant: string) => {
+      const replaced = this.replaced(buildings, variant);
+      mesh.update(buildings.filter((b) => !this.hidden.has(b.id) && !replaced.has(b.id)), this.groundY, this.absoluteY, THEMES[this.settings.theme].building, this.selection?.building.id ?? null, tints);
+    };
+    fill(l.mesh, this.design.data.active);
+    if (this.design.comparing) {
+      if (!l.twin) { l.twin = new BuildingMesh(l.config.title); l.twin.mesh.material.side = l.mesh.mesh.material.side; this.twin.add(l.twin.mesh); }
+      fill(l.twin, this.design.data.other);
+    }
     this.viewer.invalidate();
   }
 
@@ -481,15 +521,29 @@ export class App {
 
   /** Zet de scène klaar voor een kant van de schuiflijn: juiste kaart, en gebouwen enkel waar ze thuishoren. */
   private dress(side: Side | null): void {
-    this.viewer.terrain.useTexture(side === 'right' ? 1 : 0);
-    if (side) {
-      this.undressed ??= this.present.map((m) => [m, m.visible]);
-      for (const [m, visible] of this.undressed) m.visible = visible && !this.era.hidesBuildings(side);
-    } else { for (const [m, visible] of this.undressed ?? []) m.visible = visible; this.undressed = null; }
+    const { design, era } = this;
+    this.viewer.terrain.useTexture(side === 'right' && era.comparing ? 1 : 0);
+    for (const [m, visible] of this.undressed ?? []) m.visible = visible;
+    this.twin.visible = false;
+    if (!side) { this.undressed = null; return; }
+    this.undressed ??= [...this.present, ...design.all, ...this.models.map((m) => m.object)].map((m) => [m, m.visible]);
+    const right = design.comparing && side === 'right', bare = era.hidesBuildings(design.comparing ? 'left' : side);
+    if (bare || right) for (const m of this.present) m.visible = false;
+    if (!right) return;
+    this.twin.visible = !bare;
+    for (const m of design.all) m.visible = !m.userData.on;
+    for (const m of this.models) m.object.visible = this.inVariant(m, design.data.other);
   }
   private undressed: [Object3D, boolean][] | null = null;
   /** Bebouwing en bomen van vandaag, zonder de eigen modellen. */
   private get present(): Object3D[] { return [this.osmMesh.mesh, this.treeMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : []))]; }
+
+  /** Opschrift bij een kant van het beeld: de periode, de variant of beide. */
+  caption(side: Side): string {
+    const { design, era } = this, id = design.at(side);
+    return [era.active && era.title(design.comparing ? 'left' : side), (design.comparing || id) && design.title(id)].filter(Boolean).join(' · ');
+  }
+  get comparing(): boolean { return this.era.comparing || this.design.comparing; }
 
   private parts(side: Side = 'left'): DrapePart[] {
     const s = this.settings;
@@ -512,6 +566,7 @@ export class App {
     }
     const study = this.screening.drape();
     if (study) parts.push(study);
+    parts.push(...this.design.drape());
     return parts;
   }
   paint(): void {
@@ -526,12 +581,13 @@ export class App {
       this.second.paint(this.parts('right'));
       this.viewer.terrain.setTexture(this.second.canvas, this.viewer.renderer.capabilities.getMaxAnisotropy(), 1);
     }
-    this.viewer.split = this.era.comparing ? this.settings.era.split : null;
+    this.viewer.split = this.comparing ? this.settings.era.split : null;
     this.viewer.terrain.block.material.color.set(theme.block);
     this.viewer.terrain.block.visible = this.settings.block;
     this.viewer.setBackground(theme.background);
     this.buildPlates(exploded ? parts.slice(1) : []);
     this.screening.updateOutline((x, z) => this.groundY(x, z) + this.builtLift);
+    this.design.redraw();
     this.viewer.invalidate();
   }
 
@@ -559,11 +615,14 @@ export class App {
     this.lift();
     for (const m of this.models) this.settle(m);
   }
-  private builtLift = 0;
+  builtLift = 0;
   private get plateGap(): number { return this.settings.explode * this.settings.size * 0.12 + (this.settings.explode ? this.height * 0.5 : 0); }
-  /** Beeld van het huidige zicht; bij een tijdreis met periode en bron erop. */
-  async snapshot(scale: number): Promise<Blob> { return this.era.annotate(await this.viewer.snapshot(scale), this.attributions.join(' · ')); }
-  private lift(): void { for (const m of [this.osmMesh.mesh, this.treeMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : []))]) m.position.y = this.builtLift; }
+  /** Beeld van het huidige zicht; een periode of variant krijgt opschrift en bron mee. */
+  async snapshot(scale: number): Promise<Blob> {
+    const blob = await this.viewer.snapshot(scale), left = this.caption('left');
+    return left ? annotate(blob, { left, right: this.caption('right'), split: this.comparing ? this.settings.era.split : null, credits: this.attributions.join(' · ') }) : blob;
+  }
+  private lift(): void { for (const m of this.present) m.position.y = this.builtLift; this.twin.position.y = this.builtLift; this.design.settle(); }
 
   // Analyse -----------------------------------------------------------------
 
@@ -596,7 +655,7 @@ export class App {
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) eye[j * n + i] = this.hf.sample(i * step - size / 2, j * step - size / 2);
     const surface = eye.slice();
     const v = new Vector3();
-    for (const mesh of [this.osmMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : [])), ...this.models.filter((m) => m.object.visible).flatMap((m) => m.meshes)]) {
+    for (const mesh of [this.osmMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : [])), ...this.models.filter((m) => m.object.visible).flatMap((m) => m.meshes), ...this.design.all.filter((m) => m.visible)]) {
       mesh.updateWorldMatrix(true, false);
       const pos = mesh.geometry.getAttribute('position'), idx = mesh.geometry.index;
       const count = idx?.count ?? pos.count;
@@ -672,7 +731,7 @@ export class App {
     const z = (this.section / 100) * this.frame.half;
     this.viewer.setSection(on ? z : null);
     this.cap.visible = on;
-    for (const m of [this.osmMesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh] : []))]) { m.mesh.material.side = on ? DoubleSide : FrontSide; m.mesh.material.needsUpdate = true; }
+    for (const m of [this.osmMesh, this.osmTwin, ...this.layers.flatMap((l) => [l.mesh, l.twin].filter((x) => x !== undefined))]) { m.mesh.material.side = on ? DoubleSide : FrontSide; m.mesh.material.needsUpdate = true; }
     if (!on) return;
     const n = this.hf.n, pos: number[] = [], bottom = -this.viewer.terrain.thickness;
     const at = (i: number): [number, number] => { const x = (i / (n - 1) - 0.5) * this.settings.size; return [x, this.groundY(x, z)]; };
@@ -687,6 +746,7 @@ export class App {
   onTime: (() => void) | null = null;
   private tick(dt: number): boolean {
     let dirty = this.rain.tick(dt);
+    if (this.pointer) { const e = this.pointer; this.pointer = null; if (this.mode === 'tool') this.design.hover(this.hit(e)); }
     if (this.playing) { this.settings.time = (this.settings.time + dt * 1.2) % 24; this.updateSun(); this.onTime?.(); dirty = true; }
     return dirty;
   }
@@ -702,6 +762,16 @@ export class App {
     if (this.paths.group.visible) this.paths.update(this.frame.lon, this.frame.lat, this.settings.date, { azimuth, altitude }, this.settings.size * 0.45, this.groundY(0, 0));
   }
 
+  private pointer: PointerEvent | null = null;
+  /** Wat er onder de muis ligt, zoals die kant van het beeld getoond wordt. */
+  private hit(e: PointerEvent): Intersection | null {
+    const side = this.viewer.sideOf(e);
+    this.dress(side);
+    const twins = this.twin.visible ? this.twin.children.filter((m) => m !== this.treeTwin.mesh) : [];
+    const hit = this.viewer.pick(e, [this.osmMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : [])), ...twins, ...this.models.map((m) => m.object), ...this.design.all, this.viewer.terrain.surface]);
+    this.dress(null);
+    return hit;
+  }
   private async click(e: PointerEvent): Promise<void> {
     if (!this.ready) return;
     if (this.mode === 'place' && this.activeModel) {
@@ -714,16 +784,18 @@ export class App {
       this.mode = 'select'; this.rebuildBuildings(); this.changed();
       return;
     }
-    const bare = this.era.hidesBuildings(this.viewer.sideOf(e));
-    const meshes: Object3D[] = [...(bare ? [] : [this.osmMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : []))]), ...this.models.map((m) => m.object), this.viewer.terrain.surface];
-    const hit = this.viewer.pick(e, meshes);
+    const hit = this.hit(e);
+    if (this.mode === 'tool') { if (hit) await this.design.click(hit); return; }
     if (this.mode === 'study') { if (hit) await this.screening.click(hit.point.x, hit.point.z); return; }
-    if (!hit) { this.selection = null; this.info = null; if (this.activeModel) this.activate(null); this.rebuildBuildings(); this.changed(); return; }
+    if (!hit) { this.design.select(null); this.selection = null; this.info = null; if (this.activeModel) this.activate(null); this.rebuildBuildings(); this.changed(); return; }
     const mesh = hit.object as Mesh;
     const model = this.models.find((m) => m.id === mesh.userData.modelId);
     if (model) { this.info = null; this.activate(model); this.rebuildBuildings(); return; }
     if (this.activeModel) this.activate(null);
-    const owner = mesh === this.osmMesh.mesh ? { mesh: this.osmMesh, source: this.osm?.source === 'grb' ? 'GRB' : 'OpenStreetMap' } : this.layers.map((l) => ({ mesh: l.mesh, source: l.config.title })).find((l) => l.mesh?.mesh === mesh);
+    const volume = this.design.volumeOf(mesh);
+    if (volume) { this.design.select(volume); this.rebuildBuildings(); return; }
+    this.design.select(null);
+    const owner = mesh === this.osmTwin.mesh ? { mesh: this.osmTwin, source: this.osm?.source === 'grb' ? 'GRB' : 'OpenStreetMap' } : mesh === this.osmMesh.mesh ? { mesh: this.osmMesh, source: this.osm?.source === 'grb' ? 'GRB' : 'OpenStreetMap' } : this.layers.flatMap((l) => [{ mesh: l.mesh, source: l.config.title }, { mesh: l.twin, source: l.config.title }]).find((l) => l.mesh?.mesh === mesh);
     const range = owner?.mesh?.find(hit.faceIndex ?? -1);
     this.selection = range ? { type: 'building', building: range.building, source: owner!.source } : null;
     this.rebuildBuildings();
@@ -780,11 +852,11 @@ export class App {
       const files: StoredFile[] = [];
       for (const f of this.files.get(m.id) ?? []) files.push({ name: f.name, data: await toBase64(f) });
       const [lon, lat] = this.frame.toLonLat(m.object.position.x, m.object.position.z);
-      models.push({ files, scale: m.scale, up: m.up, offset: m.offset, placement: m.placement, white: m.white, replaceBelow: m.replaceBelow, lon, lat, rotation: m.object.rotation.y });
+      models.push({ files, scale: m.scale, up: m.up, offset: m.offset, placement: m.placement, white: m.white, replaceBelow: m.replaceBelow, lon, lat, rotation: m.object.rotation.y, variant: m.variant || undefined });
     }
     const project: ProjectFile = {
       app: 'terreinmodel', version: 1, settings: this.settings, hidden: [...this.hidden], edits: this.edits,
-      study: { scope: this.screening.scope, parts: this.screening.parts },
+      study: { scope: this.screening.scope, parts: this.screening.parts }, design: this.design.data,
       layers: this.layers.map((l) => ({ ...l.config, features: l.fileFeatures })), models,
     };
     return new Blob([JSON.stringify(project)], { type: 'application/json' });
@@ -798,6 +870,9 @@ export class App {
     this.era.reset();
     if (this.settings.elevation === 'file') { this.settings.elevation = 'auto'; this.notify('De eigen GeoTIFF zit niet in het projectbestand. Laad die opnieuw op.'); }
     this.hidden = new Set(p.hidden); this.edits = p.edits ?? {};
+    const design = readDesign(p.design);
+    if (design.compare) this.settings.era.compare = false;
+    this.design.load(design);
     for (const { features, ...config } of p.layers) { const l = this.push(config); l.fileFeatures = features; }
     await this.generate();
     if (p.study) this.screening.restore(p.study.scope, p.study.parts); else this.screening.reset();
@@ -805,7 +880,7 @@ export class App {
       const files = m.files.map((f) => new File([Uint8Array.from(atob(f.data), (c) => c.charCodeAt(0))], f.name));
       try {
         const item = await this.addModel(files[0], files.slice(1));
-        Object.assign(item, { scale: m.scale, up: m.up, offset: m.offset, placement: m.placement, white: m.white, replaceBelow: m.replaceBelow });
+        Object.assign(item, { scale: m.scale, up: m.up, offset: m.offset, placement: m.placement, white: m.white, replaceBelow: m.replaceBelow, variant: m.variant ?? '' });
         item.refresh();
         const [x, z] = this.frame.toScene(m.lon, m.lat);
         item.object.position.x = x; item.object.position.z = z; item.object.rotation.y = m.rotation;

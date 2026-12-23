@@ -13,9 +13,9 @@ export class BuildingMesh {
     this.mesh.castShadow = this.mesh.receiveShadow = true;
   }
 
-  update(buildings: Building[], groundY: (x: number, z: number) => number, absoluteY: (elevation: number) => number, color: string, selected: string | null): void {
+  update(buildings: Building[], groundY: (x: number, z: number) => number, absoluteY: (elevation: number) => number, color: string, selected: string | null, tints?: Map<string, string>): void {
     const pos: number[] = [], col: number[] = [];
-    const base = new Color(color), highlight = new Color('#e4572e'), c = new Color();
+    const base = new Color(color), highlight = new Color('#e4572e'), c = new Color(), tinted = new Color();
     this.ranges = [];
     for (const b of buildings) {
       const start = pos.length / 3;
@@ -25,7 +25,9 @@ export class BuildingMesh {
       const y0 = low + b.minHeight;
       const y1 = b.absoluteTop !== undefined ? Math.max(y0 + 0.5, absoluteY(b.absoluteTop)) : low + b.height;
       for (const rings of b.polygons) extrude(rings, b.minHeight > 0 ? y0 : y0 - 0.5, y1, pos, b.minHeight > 0);
+      const tint = tints?.get(b.id);
       c.copy(b.id === selected ? highlight : base);
+      if (tint && b.id !== selected) c.lerp(tinted.set(tint), 0.6);
       for (let i = start; i < pos.length / 3; i++) col.push(c.r, c.g, c.b);
       this.ranges.push({ building: b, start, count: pos.length / 3 - start, base: low });
     }

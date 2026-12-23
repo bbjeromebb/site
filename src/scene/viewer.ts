@@ -1,12 +1,16 @@
 import {
   AmbientLight, Color, DirectionalLight, Group, HemisphereLight, NeutralToneMapping, OrthographicCamera, PCFShadowMap, PerspectiveCamera,
-  Plane, Raycaster, Scene, Vector2, Vector3, WebGLRenderer, type Intersection, type Object3D,
+  Plane, Raycaster, Scene, Spherical, Vector2, Vector3, WebGLRenderer, type Intersection, type Object3D,
 } from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
 import { Terrain } from './terrain';
 
 export type ViewKind = 'persp' | 'axo' | 'plan' | 'section';
+
+type Triple = [number, number, number];
+/** Stand van de camera in de scène. */
+export interface Pose { kind: ViewKind; position: Triple; target: Triple; zoom: number; span: number }
 
 export class Viewer {
   readonly scene = new Scene();
@@ -21,6 +25,10 @@ export class Viewer {
   split: number | null = null;
   /** Past de scène aan voor een kant van de schuiflijn; null herstelt de gewone toestand. */
   onSide: ((side: 'left' | 'right' | null) => void) | null = null;
+  /** Net voor het tekenen, om opschriften op schermgrootte te houden. */
+  onFrame: (() => void) | null = null;
+  onMove: ((e: PointerEvent) => void) | null = null;
+  private flight: { from: Pose; to: Pose; t: number; seconds: number } | null = null;
   private span = 1000;
   readonly renderer: WebGLRenderer;
   readonly controls: MapControls;
@@ -64,6 +72,9 @@ export class Viewer {
 
     let down: { x: number; y: number } | null = null;
     canvas.addEventListener('pointerdown', (e) => { down = e.button === 0 && !this.gizmo.axis ? { x: e.clientX, y: e.clientY } : null; });
+    canvas.addEventListener('pointerdown', () => { this.flight = null; });
+    canvas.addEventListener('wheel', () => { this.flight = null; }, { passive: true });
+    canvas.addEventListener('pointermove', (e) => { if (!e.buttons) this.onMove?.(e); });
     canvas.addEventListener('pointerup', (e) => {
       if (down && Math.hypot(e.clientX - down.x, e.clientY - down.y) < 5) this.onClick?.(e);
       down = null;
@@ -76,13 +87,59 @@ export class Viewer {
       if (this.onTick?.(dt)) this.dirty = true;
       this.controls.autoRotate = this.spin > 0 && this.kind !== 'plan' && this.kind !== 'section';
       this.controls.autoRotateSpeed = this.spin;
+      this.advance(dt);
       this.controls.update(dt);
       if (this.dirty) { this.dirty = false; this.draw(); }
     });
   }
 
+  /** Meter per schermpixel ter hoogte van een punt. */
+  metresPerPixel(p: Vector3): number {
+    const h = Math.max(1, this.renderer.getSize(new Vector2()).y);
+    if (this.camera === this.ortho) return (this.ortho.top - this.ortho.bottom) / this.ortho.zoom / h;
+    const depth = p.clone().sub(this.camera.position).dot(this.camera.getWorldDirection(new Vector3()));
+    return (2 * Math.max(0.1, depth) * Math.tan((this.persp.fov * Math.PI) / 360)) / h;
+  }
+
+  /** Plaats op het scherm in pixels, vanaf linksboven. */
+  toScreen(p: Vector3): [number, number] {
+    this.camera.updateMatrixWorld();
+    const { x: w, y: h } = this.renderer.getSize(new Vector2()), q = p.clone().project(this.camera);
+    return [((q.x + 1) / 2) * w, ((1 - q.y) / 2) * h];
+  }
+
+  get pose(): Pose { return { kind: this.kind, position: this.camera.position.toArray(), target: this.controls.target.toArray(), zoom: this.ortho.zoom, span: this.span }; }
+  /** Gaat naar een stand, met een vlucht als het soort zicht gelijk blijft. */
+  fly(to: Pose, area: number, seconds: number): void {
+    const from = this.pose;
+    if (to.kind !== from.kind) { this.view(to.kind, area); seconds = 0; }
+    this.flight = seconds > 0 ? { from, to, t: 0, seconds } : null;
+    if (!this.flight) this.place(to);
+  }
+  get flying(): boolean { return this.flight !== null; }
+  private place(p: Pose): void {
+    this.controls.target.fromArray(p.target); this.camera.position.fromArray(p.position);
+    this.span = p.span; this.ortho.zoom = p.zoom;
+    this.project(this.persp.aspect);
+    this.controls.update(); this.invalidate();
+  }
+  private advance(dt: number): void {
+    const f = this.flight;
+    if (!f) return;
+    f.t = Math.min(1, f.t + dt / f.seconds);
+    const k = f.t * f.t * (3 - 2 * f.t), mix = (a: number, b: number) => a + (b - a) * k;
+    const target = new Vector3().fromArray(f.from.target).lerp(new Vector3().fromArray(f.to.target), k);
+    // Rond het doel draaien in plaats van er rechtdoor te gaan.
+    const arm = (p: Pose) => new Spherical().setFromVector3(new Vector3().fromArray(p.position).sub(new Vector3().fromArray(p.target)));
+    const a = arm(f.from), b = arm(f.to);
+    const turn = Math.atan2(Math.sin(b.theta - a.theta), Math.cos(b.theta - a.theta));
+    const at = new Vector3().setFromSpherical(new Spherical(a.radius * (b.radius / a.radius) ** k, mix(a.phi, b.phi), a.theta + turn * k)).add(target);
+    if (f.t >= 1) { this.flight = null; this.place(f.to); } else this.place({ kind: f.to.kind, position: at.toArray(), target: target.toArray(), zoom: f.from.zoom * (f.to.zoom / f.from.zoom) ** k, span: mix(f.from.span, f.to.span) });
+  }
+
   private draw(): void {
     const r = this.renderer;
+    this.onFrame?.();
     if (this.split === null) { this.onSide?.('left'); r.render(this.scene, this.camera); }
     else {
       const { x: w, y: h } = r.getSize(new Vector2()), x = Math.round(w * this.split);
@@ -125,7 +182,7 @@ export class Viewer {
   }
 
   view(kind: ViewKind, area: number, height = 0): void {
-    this.kind = kind;
+    this.kind = kind; this.flight = null;
     // Hoge modellen (of uiteengetrokken lagen) vragen meer afstand.
     const size = kind === 'plan' ? area : area + Math.max(0, height - area * 0.1) * 0.8;
     this.camera = kind === 'persp' ? this.persp : this.ortho;

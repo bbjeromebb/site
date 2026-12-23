@@ -69,7 +69,7 @@ const R = 6378137;
 
 /**
  * Lokaal vlak in meter rond een middelpunt: x = oost, z = zuid, oorsprong in het midden.
- * Gebaseerd op Web Mercator met schaalcorrectie; de afwijking blijft onder 0,1% bij 5 km.
+ * Gebaseerd op Web Mercator met schaalcorrectie; de afwijking blijft rond 0,2%. Meten gebeurt met `metric`.
  */
 export class Frame {
   readonly cos: number;
@@ -100,6 +100,13 @@ export class Frame {
   sceneToCrs(code: string, x: number, z: number): [number, number] {
     const [lon, lat] = this.toLonLat(x, z);
     return fromLonLat(code, lon, lat);
+  }
+  private plane: Converter | null = null;
+  /** Oost en noord in echte meter rond het midden. Het scènevlak zelf wijkt tot 0,2% af: goed om te tonen, niet om te meten. */
+  metric(x: number, z: number): [number, number] {
+    this.plane ??= proj4('EPSG:4326', `+proj=tmerc +lat_0=${this.lat} +lon_0=${this.lon} +k=1 +x_0=0 +y_0=0 +ellps=WGS84 +units=m +no_defs`) as Converter;
+    const [e, n] = this.plane.forward(this.toLonLat(x, z));
+    return [e, n];
   }
   /** Omhullende van het gebied in een ander stelsel (hoeken en randmiddens). */
   bounds(code: string, margin = 0): Bounds {

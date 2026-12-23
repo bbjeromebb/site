@@ -53,7 +53,9 @@ export class TimeTravel {
   }
 
   async start(): Promise<void> {
-    this.settings.on = true; this.app.save();
+    this.settings.on = true;
+    if (this.app.design.comparing) this.settings.compare = false;
+    this.app.save();
     this.app.paint(); this.app.refresh();
     if (!this.available) return;
     if (!this.stops) await this.findStops();
@@ -62,6 +64,8 @@ export class TimeTravel {
   stop(): void { this.pause(); this.settings.on = false; this.app.save(); this.app.paint(); this.app.refresh(); }
   setCompare(on: boolean): void {
     this.settings.compare = on; this.app.save();
+    // De schuiflijn kan maar één vergelijking tegelijk tonen.
+    if (on && this.app.design.comparing) this.app.design.setCompare(false);
     this.app.paint(); this.app.refresh();
     void this.load();
   }
@@ -138,29 +142,4 @@ export class TimeTravel {
     this.app.refresh();
   }
   pause(): void { this.playing = false; clearTimeout(this.timer); }
-
-  /** Een beeld zonder periode en bron is misleidend: zet ze erop. */
-  async annotate(blob: Blob, credits: string): Promise<Blob> {
-    if (!this.active) return blob;
-    const img = await createImageBitmap(blob);
-    const c = document.createElement('canvas');
-    c.width = img.width; c.height = img.height;
-    const ctx = c.getContext('2d')!;
-    ctx.drawImage(img, 0, 0);
-    const size = Math.max(14, Math.round(c.width / 70)), pad = size * 0.6;
-    const tag = (text: string, x: number, y: number, right = false) => {
-      const w = ctx.measureText(text).width + pad * 2;
-      ctx.fillStyle = '#14191be0'; ctx.fillRect(right ? x - w : x, y, w, size * 1.9);
-      ctx.fillStyle = '#eef0ea'; ctx.fillText(text, (right ? x - w : x) + pad, y + size * 1.32);
-    };
-    ctx.font = `600 ${size}px "IBM Plex Sans",sans-serif`;
-    if (this.settings.compare) {
-      const x = Math.round(c.width * this.settings.split);
-      ctx.fillStyle = '#ffffff'; ctx.fillRect(x - 1, 0, Math.max(2, size / 6), c.height);
-      tag(this.title('left'), x - pad, pad, true); tag(this.title('right'), x + pad, pad);
-    } else tag(this.title('left'), pad, pad);
-    ctx.font = `${Math.round(size * 0.75)}px "IBM Plex Sans",sans-serif`;
-    tag(credits, 0, c.height - size * 1.9);
-    return new Promise((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error('De afbeelding kan niet gemaakt worden.'))), 'image/png'));
-  }
 }

@@ -22,6 +22,10 @@ export class ModelItem {
   placement: 'ground' | 'absolute' = 'ground';
   white = false;
   replaceBelow = true;
+  /** Aangevinkt in de lijst. Of het model ook zichtbaar is, hangt af van de variant. */
+  shown = true;
+  /** Variant waarbij het model hoort; leeg voor elke toestand. */
+  variant = '';
   private readonly inner = new Group();
   private readonly originals = new Map<Mesh, Material | Material[]>();
   private readonly whiteMaterial = new MeshStandardMaterial({ color: '#f4f1ea', roughness: 0.95, side: 2 });

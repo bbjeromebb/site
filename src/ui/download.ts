@@ -23,7 +23,7 @@ export function openDownload(app: App): void {
     try { return await make(); } finally { if (explode) { app.settings.explode = explode; app.paint(); } }
   };
   const content = app.viewer.content;
-  const footprints = () => app.models.map((m) => ({ name: m.name, ring: m.footprint(), base: app.modelBase(m) }));
+  const footprints = () => [...app.models.filter((m) => m.object.visible).map((m) => ({ name: m.name, ring: m.footprint(), base: app.modelBase(m) })), ...app.design.volumes(app.design.data.active).map((q) => ({ name: q.name, ring: app.design.ring(q), base: app.design.base(q) }))];
   const card = (title: string, text: string, ...buttons: HTMLElement[]) => h('section', { class: 'card' }, h('h3', {}, title), h('p', {}, text), h('div', { class: 'buttons' }, buttons));
   const button = (t: string, f: (e: Event) => void) => h('button', { onclick: f }, t);
   const ratio = () => Number(state.ratio);
@@ -36,7 +36,7 @@ export function openDownload(app: App): void {
   updateNote();
   dialog('Downloaden', [
     h('div', { class: 'cards' },
-      card('3D-model', 'Terrein met kaartbeeld, gebouwen, bomen en eigen modellen.',
+      card('3D-model', 'Terrein met kaartbeeld, gebouwen, bomen, eigen modellen en de volumes van de getoonde variant.',
         button('GLB', run('GLB', closed(() => toGlb(content)), 'glb')), button('OBJ', run('OBJ', closed(async () => toObj(content)), 'obj'))),
       card('Tekening', 'Hoogtelijnen, gebouwen en wegen in benoemde lagen, op echte coördinaten.',
         button('DXF', run('DXF', () => new Blob([toDxf({ frame: app.frame, crs: state.crs, contours: app.contours, buildings: app.buildingBases(), footprints: footprints() })], { type: 'application/dxf' }), 'dxf')),

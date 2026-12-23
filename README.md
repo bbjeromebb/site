@@ -21,6 +21,11 @@ npm run dev
 | Hoogte | Digitaal Hoogtemodel Vlaanderen II via WCS, wereldwijde terugval (Terrain Tiles), eigen WCS of GeoTIFF |
 | Gebouwhoogte | In Vlaanderen gemeten uit lidar (oppervlaktemodel min terreinmodel, 90e percentiel), elders uit OpenStreetMap |
 | Eigen gebouwen | IFC, GLB/glTF, OBJ + MTL, DAE, FBX, STL, PLY, 3DS, 3MF, CityJSON, CityGML |
+| Bouwvolumes | Grondvlak tekenen op het terrein, met bouwlagen, plat dak, zadeldak, schilddak of lessenaarsdak. Verschuiven, draaien en kopiëren |
+| Varianten | Bestaande toestand en eigen varianten naast elkaar met een schuiflijn. Bestaande gebouwen slopen per variant |
+| Afstandszones | Zone rond een punt, object, lijn, vlak of volledige laag, met telling van gebouwen en objecten |
+| Meten en notities | Afstand, hoogteverschil, oppervlakte en tekst in het model |
+| Standpunten | Camerastand met datum, uur, snede en variant bewaren en afspelen als presentatie |
 | Geowebservices | WMS, WMTS, WFS, OGC API Features, ArcGIS REST, XYZ. WFS-vlakken kunnen in 3D op basis van een hoogteveld |
 | Kaartlagen per thema | 69 Vlaamse lagen met één klik: plannen, water, bodem, erfgoed, natuur, historische kaarten, luchtfoto's |
 | Zoeken op trefwoord | Datasets met een kaartdienst uit de catalogus achter de Vlaamse datavindplaats, als kaartbeeld of als vector |
@@ -56,6 +61,18 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 - De laag wordt uit de dienst zelf gelezen. Noemt de fiche een laag die de dienst niet kent, dan kies je zelf uit de lijst.
 - De eigen lijst en de laagsets staan in de browser (localStorage), niet op een server.
 - Een gedeelde link bevat de volledige set achter `#lagen=`. De ontvanger ziet eerst welke lagen en servers erin zitten. Opgeladen bestanden en gebouwen gaan niet mee; gebruik daarvoor een projectbestand.
+
+## Ontwerp en varianten
+
+- Volumes, varianten, zones, metingen en standpunten staan in de browser (localStorage) en gaan mee in het projectbestand. Ze houden hun geografische plek als je het gebied verschuift.
+- Een volume is een schets. De app toetst het niet aan voorschriften en zet "schets" bij het beeld, ook in een PNG.
+- De vloeroppervlakte is grondvlak maal bouwlagen, zonder zolder of kelder.
+- Een opgeladen model hoort bij elke toestand, of bij een gekozen variant.
+- De schuiflijn vergelijkt twee varianten of twee periodes, niet allebei tegelijk. Een historische kaart kan wel onder twee varianten liggen.
+- Een export (GLB, OBJ, STL, DXF, SVG, GeoJSON) bevat de variant links van de schuiflijn. Metingen, notities en opschriften van zones gaan enkel mee in een PNG.
+- Afstandszones zijn gemeten in vogelvlucht. Een gebouw telt mee zodra een deel ervan in de zone ligt. Wat buiten het model valt, is niet geteld.
+- Een zone rond een laag neemt de objecten van dat moment over en volgt latere wijzigingen in de laag niet.
+- Meten gebeurt in een lokale projectie rond het midden van het gebied, met een afwijking onder 0,1% tegenover Lambert 72.
 
 ## Tijdreis
 

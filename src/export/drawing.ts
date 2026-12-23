@@ -1,4 +1,5 @@
 import type { App } from '../app';
+import { ROOFS, totalHeight } from '../design/volume';
 
 /** Leesbare tekening op schaal 1 eenheid = 1 meter, met een groep per laag. */
 export function toSvg(app: App): string {
@@ -19,7 +20,8 @@ ${[
     group('hoogtelijnen', 'fill="none" stroke="#9b8f7a" stroke-width="0.4"', line(false)), group('hoogtelijnen-hoofd', 'fill="none" stroke="#6f6553" stroke-width="0.9"', line(true)),
     group('afstroomlijnen', 'fill="none" stroke="#2f7fae" stroke-width="1"', app.settings.streams ? app.streamLines().map((s) => `<path d="${d(s.points, false)}"/>`) : []),
     group('gebouwen', 'fill="#3a3f3d" fill-rule="evenodd"', app.buildingBases().map(({ building }) => `<path d="${building.polygons.flat().map((r) => d(r, true)).join('')}"/>`)),
-    group('eigen-gebouwen', 'fill="#c2562f"', app.models.map((m) => `<path d="${d(m.footprint(), true)}"/>`)),
+    group('eigen-gebouwen', 'fill="#c2562f"', app.models.filter((m) => m.object.visible).map((m) => `<path d="${d(m.footprint(), true)}"/>`)),
+    group('bouwvolumes-schets', 'fill="#e0a458"', app.design.volumes(app.design.data.active).map((q) => `<path d="${d(app.design.ring(q), true)}"/>`)),
   ].filter(Boolean).join('\n')}
 </g></svg>
 `;
@@ -27,6 +29,17 @@ ${[
 
 export function toGeoJson(app: App): string {
   const ll = ([x, z]: [number, number]) => app.frame.toLonLat(x, z).map((v) => +v.toFixed(7));
+  const { design } = app;
+  const sketches = design.volumes(design.data.active).map((q) => {
+    const ring = design.ring(q).map(ll);
+    // GeoJSON verwacht een buitenring tegenwijzerzin.
+    if (ring.reduce((s, [x, y], i) => { const [u, v] = ring[(i + 1) % ring.length]; return s + x * v - u * y; }, 0) < 0) ring.reverse();
+    return {
+      type: 'Feature', id: q.id,
+      properties: { naam: q.name, hoogte: +totalHeight(q).toFixed(2), maaiveld: +design.base(q).toFixed(2), hoogte_geschat: false, status: 'schets', variant: design.active?.name, bouwlagen: q.floors, dakvorm: ROOFS.find(([k]) => k === q.roof)?.[1] },
+      geometry: { type: 'MultiPolygon', coordinates: [[[...ring, ring[0]]]] },
+    };
+  });
   const features = app.buildingBases().map(({ building: b, base }) => ({
     type: 'Feature', id: b.id,
     properties: { naam: b.name, hoogte: +b.height.toFixed(2), maaiveld: +base.toFixed(2), hoogte_geschat: b.estimated },
@@ -36,7 +49,7 @@ export function toGeoJson(app: App): string {
       coordinates: b.polygons.map((rings) => rings.map((r, i) => { const area = r.reduce((s, [x, z], k) => { const [u, v] = r[(k + 1) % r.length]; return s + x * -v - u * -z; }, 0); const o = area > 0 === (i === 0) ? r : [...r].reverse(); return [...o, o[0]].map(ll); })),
     },
   }));
-  return JSON.stringify({ type: 'FeatureCollection', features });
+  return JSON.stringify({ type: 'FeatureCollection', features: [...features, ...sketches] });
 }
 
 /** Hoogteraster als GeoTIFF (32-bits, EPSG:3857, waarden in meter). */
