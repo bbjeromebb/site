@@ -15,6 +15,8 @@ import type { ViewKind } from './scene/viewer';
 import { openDownload } from './ui/download';
 import { swipe, timeBar, timePanel } from './ui/time';
 import { formatArea, openReport } from './ui/screening';
+import { openSets, openShared } from './ui/sets';
+import { hasSet, isFavourite, readArea, readLink, toggleFavourite } from './services/sets';
 import { openServices } from './ui/services';
 import { dialog, h, nl, numberField, select, slider, toast, toggle } from './ui/dom';
 
@@ -123,6 +125,7 @@ function layerCard(l: LayerState, i: number): HTMLElement {
     h('div', { class: 'row' },
       h('label', { class: 'name' }, h('input', { type: 'checkbox', checked: c.visible, onchange: (e: Event) => { c.visible = (e.target as HTMLInputElement).checked; app.rebuildExtrusion(l); app.paint(); app.save(); refresh(); } }), h('span', {}, c.title)),
       h('span', { class: 'actions' },
+        c.kind !== 'file' && h('button', { class: 'icon', title: 'Mijn lijst', 'aria-label': `${c.title} in mijn lijst`, 'aria-pressed': String(isFavourite(c)), onclick: () => { try { toast(toggleFavourite(c) ? `${c.title} staat in je lijst, onder "Dienst toevoegen".` : `${c.title} uit je lijst gehaald.`); } catch (e) { toast(message(e), 'error'); } refresh(); } }, isFavourite(c) ? '★' : '☆'),
         h('button', { class: 'icon', title: 'Hoger', 'aria-label': `${c.title} hoger leggen`, disabled: i === app.layers.length - 1, onclick: () => app.moveLayer(l, 1) }, '↑'),
         h('button', { class: 'icon', title: 'Lager', 'aria-label': `${c.title} lager leggen`, disabled: i === 0, onclick: () => app.moveLayer(l, -1) }, '↓'),
         h('button', { class: 'icon', title: 'Verwijderen', 'aria-label': `${c.title} verwijderen`, onclick: () => app.removeLayer(l) }, '✕'))),
@@ -168,7 +171,8 @@ function layersPanel(): Node[] {
     section('Geowebservices en kaartlagen', true,
       app.layers.length > 0 && h('ul', { class: 'layers' }, app.layers.map((l, i) => layerCard(l, i)).reverse()),
       !app.layers.length && h('p', { class: 'muted' }, 'Leg een WMS, WMTS, WFS, OGC API, ArcGIS-dienst of XYZ-kaart over het terrein.'),
-      button('Dienst toevoegen', () => openServices(app), 'add')),
+      button('Dienst toevoegen', () => openServices(app), 'add'),
+      button('Laagsets', () => openSets(app))),
     section('Tijdreis', false, ...timePanel(app)),
     section('Ruimtelijke doorlichting', false, ...studyPanel()),
     section('Terrein', false,
@@ -348,6 +352,17 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Delete') { if (app.activeModel) app.removeModel(app.activeModel); else app.hideSelected(); }
 });
 
+// Een gedeelde laagset staat achter # in het adres.
+async function readShared(): Promise<void> {
+  const { hash } = location;
+  if (!hasSet(hash)) return;
+  const area = readArea(hash);
+  history.replaceState(null, '', area ? hash.split('&')[0] : location.pathname + location.search);
+  try { openShared(app, await readLink(hash), area, () => { setPhase('model'); void app.generate(); }); } catch (e) { toast(message(e), 'error'); }
+}
+addEventListener('hashchange', () => void readShared());
+
 sceneEl.append(divider.el);
 render();
 fitBox();
+void readShared();

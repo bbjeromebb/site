@@ -34,6 +34,7 @@ async function openPage(options = {}) {
       if (q.request === 'GetFeatureInfo') return reply('text/html', '<html><body><table><tr><td>zone</td><td>Woongebied</td></tr></table><script>window.gehackt=1</script></body></html>');
       return reply('image/png', fx.png(512, 512, (x, y) => (Math.floor(x * 8) + Math.floor(y * 8)) % 2 ? [220, 90, 60, 150] : [60, 120, 200, 150]));
     }
+    if (u.host === 'metadata.vlaanderen.be') return reply('application/json', fx.catalog(route.request().postData() ?? ''));
     if (/mercator|dov\.vlaanderen|waterinfo/.test(u.host) || (u.pathname.includes('/GRB/wfs') && /ADP|GBG/.test(q.typenames ?? '') && options.screening)) {
       const name = q.typenames ?? u.pathname;
       if (q.request === 'GetMap') return reply('image/png', fx.png(64, 64, () => [200, 40, 90, 120]));
@@ -303,8 +304,73 @@ async function era() {
   await page.close();
 }
 
+/** Catalogus, eigen lijst, laagsets en delen via een link. */
+async function sets() {
+  const { page, seen } = await openPage({ permissions: ['clipboard-read', 'clipboard-write'] });
+  await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
+  const dialog = page.locator('dialog');
+  const close = () => dialog.getByRole('button', { name: 'Sluiten', exact: true }).click();
+  await page.getByRole('button', { name: 'Dienst toevoegen' }).click();
+  await page.getByLabel('Trefwoord').fill('onbestaand'); await page.getByLabel('Trefwoord').press('Enter');
+  await dialog.getByText('Niets gevonden').waitFor(); check('zoeken zonder resultaat', true);
+  await page.getByLabel('Trefwoord').fill('testraster'); await page.getByLabel('Trefwoord').press('Enter');
+  const entry = (t) => dialog.locator('.entry', { hasText: t });
+  await entry('Testdienst').first().waitFor(); check('datasets gevonden', (await dialog.locator('.entry').count()) === 2);
+  await page.screenshot({ path: `${out}20-catalogus.png` });
+  await entry('Beschrijving').first().getByRole('button', { name: 'Toevoegen' }).click();
+  await entry('Beschrijving').first().getByRole('button', { name: 'Toegevoegd' }).waitFor();
+  await entry('Beschrijving').first().getByRole('button', { name: 'Als vector' }).click();
+  await entry('foute naam').getByRole('button', { name: 'Toevoegen' }).click();
+  await entry('foute naam').getByText('Kies zelf').waitFor(); check('foute laagnaam geeft een keuzelijst', (await entry('foute naam').locator('.result li').innerText()).includes('Testraster Lambert 72'));
+  await close();
+  await page.locator('.layer.ready', { hasText: 'Testraster Lambert 72' }).waitFor(); await page.locator('.layer.ready', { hasText: 'Testgebouwen 3D' }).waitFor();
+  check('lagen uit de catalogus op het model', (await page.locator('.layer').count()) === 2);
+
+  await page.getByLabel('Testraster Lambert 72 in mijn lijst').click();
+  await page.locator('button[aria-pressed=true][title="Mijn lijst"]').waitFor({ timeout: 5000 }); check('laag gemerkt', true);
+  await page.locator('.layer', { hasText: 'Testraster' }).getByLabel('Dekking').fill('0.4');
+  await page.getByRole('button', { name: 'Laagsets' }).click();
+  await page.getByLabel('Naam van de set').fill('Proefset'); await dialog.getByRole('button', { name: 'Bewaren' }).click();
+  await dialog.getByRole('button', { name: 'Overschrijven' }).waitFor();
+  const row = dialog.locator('li', { hasText: 'Proefset' });
+  check('set bewaard', (await row.innerText()).includes('2 lagen'));
+  await row.getByRole('button', { name: 'Link kopiëren' }).click();
+  const link = await page.getByLabel('Link naar de laagset').inputValue();
+  check('link op het klembord', (await page.evaluate(() => navigator.clipboard.readText())) === link && link.includes('#50.82800,3.26490,1000&lagen='), `${link.length} tekens`);
+  await page.screenshot({ path: `${out}21-laagsets.png` });
+  await close();
+  await page.getByLabel('Testraster Lambert 72 verwijderen').click();
+  await page.getByRole('button', { name: 'Laagsets' }).click(); await row.getByRole('button', { name: 'Openen' }).click();
+  await page.locator('.layer.ready', { hasText: 'Testraster' }).waitFor();
+  check('set geopend met dekking', (await page.locator('.layer').count()) === 2 && (await page.locator('.layer', { hasText: 'Testraster' }).getByLabel('Dekking').inputValue()) === '0.4');
+  await page.reload();
+  await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
+  await page.getByRole('button', { name: 'Dienst toevoegen' }).click();
+  await page.locator('.layer.ready', { hasText: 'Testgebouwen 3D' }).waitFor({ timeout: 10000 }); check('3D-laag hersteld na herladen', true);
+  check('eigen lijst blijft bewaard', (await dialog.getByRole('button', { name: 'Testraster Lambert 72 uit mijn lijst' }).count()) === 1);
+  await close();
+  await page.getByRole('button', { name: 'Laagsets' }).click();
+  await row.getByRole('button', { name: 'Proefset verwijderen' }).click(); check('verwijderen vraagt bevestiging', (await row.count()) === 1);
+  await row.getByRole('button', { name: 'Proefset verwijderen' }).click(); check('set verwijderd', (await row.count()) === 0);
+  await page.close();
+
+  const { page: other, seen: requests } = await openPage({ hash: link.slice(link.indexOf('#')) });
+  await other.locator('dialog', { hasText: 'Gedeelde laagset' }).waitFor();
+  check('gedeelde link vraagt eerst toestemming', !requests.some((u) => u.includes('dienst.test')) && (await other.locator('dialog').innerText()).includes('dienst.test'));
+  await other.screenshot({ path: `${out}22-gedeeld.png` });
+  await other.getByLabel('Bewaar deze set ook in mijn laagsets').check();
+  await other.locator('dialog').getByRole('button', { name: 'Openen' }).click(); await idle(other);
+  await other.locator('.layer.ready', { hasText: 'Testraster' }).waitFor(); await other.locator('.layer.ready', { hasText: 'Testgebouwen' }).waitFor();
+  check('gedeelde set staat op het model', (await other.locator('.layer', { hasText: 'Testraster' }).getByLabel('Dekking').inputValue()) === '0.4' && other.url().endsWith('#50.82800,3.26490,1000'), other.url());
+  await other.getByRole('button', { name: 'Laagsets' }).click(); check('gedeelde set bewaard', (await other.locator('dialog li', { hasText: 'Proefset' }).count()) === 1);
+  await other.locator('dialog').getByRole('button', { name: 'Sluiten', exact: true }).click();
+  await other.evaluate(() => { location.hash = '#lagen=kapot'; });
+  await other.locator('.toast.error', { hasText: 'onvolledig' }).waitFor(); check('kapotte link gemeld', true);
+  await other.close();
+}
+
 const only = process.argv[2];
-const jobs = { main, analysis, fallback, screening, era };
+const jobs = { main, analysis, fallback, screening, era, sets };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

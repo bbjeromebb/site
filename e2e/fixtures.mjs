@@ -103,3 +103,14 @@ export function period(name) {
   const colour = /ferraris/.test(name) ? [40, 170, 70, 255] : /popp|vandermaelen|abw/.test(name) ? [190, 60, 50, 255] : /71VL/.test(name) ? [50, 80, 200, 255] : /OMW|OKZ/.test(name) ? [120, 120, 60, 255] : [0, 0, 0, 0];
   return png(64, 64, () => colour);
 }
+
+/** Catalogusantwoord: een fiche met een bekende laag, een met een foute laagnaam. */
+export function catalog(query) {
+  const text = (v) => ({ default: v });
+  const hit = (id, title, link) => ({ _id: id, _source: { resourceTitleObject: text(title), resourceAbstractObject: text('Beschrijving van de dataset'), OrgObject: text('Testdienst'), link } });
+  const hits = query.includes('testraster') ? [
+    hit('een', 'Testraster', [{ protocol: 'OGC:WMS', urlObject: text('https://dienst.test/ows?service=WMS&request=GetCapabilities'), nameObject: text('raster72') }, { protocol: 'OGC:WFS', urlObject: text('https://dienst.test/ows?service=WFS'), nameObject: text('geb') }]),
+    hit('twee', 'Fiche met foute naam', [{ protocol: 'OGC:WMS', urlObject: text('https://dienst.test/ows?service=WMS'), nameObject: text('bestaat niet') }]),
+  ] : [];
+  return JSON.stringify({ hits: { total: { value: hits.length }, hits } });
+}

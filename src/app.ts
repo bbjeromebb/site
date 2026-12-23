@@ -19,6 +19,7 @@ import { eraDefaults, TimeTravel, type EraSettings, type Side } from './time/tra
 import { defaultExtrude, defaultVector } from './services/capabilities';
 import { featureInfo, renderRaster } from './services/raster';
 import { looksLikeHeight, loadVector, numericAttributes, parseGeoJson } from './services/vector';
+import { layerKey, readArea } from './services/sets';
 import type { Feature, LayerCandidate, LayerConfig } from './services/types';
 
 export interface Settings {
@@ -402,6 +403,14 @@ export class App {
     this.save();
     if (this.ready) await this.loadLayer(l); else this.changed();
   }
+  /** Legt een bewaarde of gedeelde laagset op het terrein. Opgeladen bestanden blijven staan. */
+  async useLayers(configs: LayerConfig[], replace: boolean, later = false): Promise<void> {
+    if (replace) for (const l of this.layers.filter((x) => x.config.kind !== 'file')) this.removeLayer(l);
+    const present = new Set(this.layers.map((l) => layerKey(l.config)));
+    const added = configs.filter((c) => !present.has(layerKey(c))).map((c) => this.push(structuredClone(c)));
+    this.save();
+    if (this.ready && !later) await Promise.all(added.map((l) => this.loadLayer(l))); else this.changed();
+  }
   async loadLayer(l: LayerState): Promise<void> {
     this.layerAborts.get(l.config.id)?.abort();
     const abort = new AbortController();
@@ -444,6 +453,8 @@ export class App {
   private dropMesh(l: LayerState): void { if (l.mesh) { this.viewer.content.remove(l.mesh.mesh); l.mesh.dispose(); l.mesh = undefined; } }
 
   rebuildExtrusion(l: LayerState): void {
+    // Een laag kan sneller binnen zijn dan het terrein; rebuildTerrain trekt ze dan alsnog op.
+    if (!this.ready) return;
     const x = l.config.extrude;
     if (!x?.enabled || !l.config.visible || !l.features) { this.dropMesh(l); this.viewer.invalidate(); return; }
     const buildings: Building[] = [];
@@ -760,8 +771,7 @@ export class App {
         this.layers = (stored.layers as LayerConfig[]).map((config) => ({ config, status: 'idle' }));
       }
     } catch { this.settings = defaults(); this.layers = []; }
-    const m = /^#(-?[\d.]+),(-?[\d.]+),(\d+)$/.exec(location.hash);
-    if (m && Math.abs(+m[1]) <= 80 && Math.abs(+m[2]) <= 180) Object.assign(this.settings, { lat: +m[1], lon: +m[2], size: Math.min(6000, Math.max(200, +m[3])) });
+    Object.assign(this.settings, readArea(location.hash));
   }
 
   async projectBlob(): Promise<Blob> {

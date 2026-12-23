@@ -155,7 +155,8 @@ export function parseWfs(xml: string, url: string): ServiceInfo {
   const formats = operation
     ? children(operation, 'Parameter').filter((p) => p.getAttribute('name') === 'outputFormat').flatMap((p) => descendants(p, 'Value').map((v) => v.textContent?.trim() ?? ''))
     : [];
-  const json = formats.find((f) => /^application\/(geo\+)?json|^application\/vnd\.geo\+json/i.test(f)) ?? formats.find((f) => /json/i.test(f) && !/javascript|jsonp/i.test(f));
+  // GeoServer van DOV vermeldt geo+json maar weigert het; application/json werkt overal.
+  const json = formats.find((f) => /^application\/json\b/i.test(f)) ?? formats.find((f) => /^application\/geo\+json|^application\/vnd\.geo\+json/i.test(f)) ?? formats.find((f) => /json/i.test(f) && !/javascript|jsonp/i.test(f));
   const get = operation && descendants(operation, 'Get')[0];
   const layers: LayerCandidate[] = descendants(root, 'FeatureType').map((f) => {
     const name = text(f, 'Name');

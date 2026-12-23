@@ -23,6 +23,8 @@ npm run dev
 | Eigen gebouwen | IFC, GLB/glTF, OBJ + MTL, DAE, FBX, STL, PLY, 3DS, 3MF, CityJSON, CityGML |
 | Geowebservices | WMS, WMTS, WFS, OGC API Features, ArcGIS REST, XYZ. WFS-vlakken kunnen in 3D op basis van een hoogteveld |
 | Kaartlagen per thema | 69 Vlaamse lagen met één klik: plannen, water, bodem, erfgoed, natuur, historische kaarten, luchtfoto's |
+| Zoeken op trefwoord | Datasets met een kaartdienst uit de catalogus achter de Vlaamse datavindplaats, als kaartbeeld of als vector |
+| Eigen lijst en laagsets | Lagen merken met een ster, vaste combinaties bewaren en delen via een link |
 | Tijdreis | Historische kaarten en luchtfoto's van 1571 tot nu op het reliëf, met tijdlijn, afspelen en een schuiflijn tussen twee periodes |
 | Ruimtelijke doorlichting | Oppervlakte en aandeel per zone voor het terrein, kadastrale percelen, een getekend gebied of een vlak uit een kaartlaag. Rapport als afdruk, HTML en CSV |
 | Kaartbestanden | GeoJSON en shapefile (zip) |
@@ -47,6 +49,13 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 - RUP-lagen bevatten ook plannen in opmaak en vernietigde plannen. De fase staat daarom bij elk plan.
 - Een laag die niet of onvolledig binnenkomt, staat apart als "Niet opgehaald" en telt niet als "niets gevonden".
 - Oppervlaktes zijn berekend in Lambert 72. Binnen een laag kunnen vlakken elkaar overlappen, waardoor de som boven 100% kan uitkomen.
+
+## Catalogus en laagsets
+
+- De app zoekt in `metadata.vlaanderen.be` (Digitaal Vlaanderen) en toont enkel datasets met een WMS, WMTS, WFS of OGC API. Een dienst in de catalogus laat niet altijd oproepen vanuit de browser toe.
+- De laag wordt uit de dienst zelf gelezen. Noemt de fiche een laag die de dienst niet kent, dan kies je zelf uit de lijst.
+- De eigen lijst en de laagsets staan in de browser (localStorage), niet op een server.
+- Een gedeelde link bevat de volledige set achter `#lagen=`. De ontvanger ziet eerst welke lagen en servers erin zitten. Opgeladen bestanden en gebouwen gaan niet mee; gebruik daarvoor een projectbestand.
 
 ## Tijdreis
 
