@@ -3,7 +3,7 @@ import { download } from '../export/export';
 import type { Report } from '../screening/screening';
 import type { Result, Row } from '../screening/run';
 import { themeLayer } from '../screening/themes';
-import { dialog, h, nl, toast } from './dom';
+import { h, nl, toast } from './dom';
 
 const MAX_ROWS = 25;
 export const formatArea = (m2: number): string => (m2 >= 1e4 ? `${nl(m2 / 1e4, 2)} ha` : `${nl(m2)} m²`);
@@ -64,33 +64,34 @@ export function reportHtml(r: Report, image?: string): string {
 
 const dataUrl = (b: Blob) => new Promise<string>((resolve, reject) => { const f = new FileReader(); f.onload = () => resolve(f.result as string); f.onerror = () => reject(f.error); f.readAsDataURL(b); });
 
-export function openReport(app: App): void {
-  const file = () => `doorlichting-${app.frame.lat.toFixed(4)}-${app.frame.lon.toFixed(4)}`;
-  const html = async (r: Report) => reportHtml(r, await app.snapshot(1).then(dataUrl).catch(() => undefined));
-  const holder = h('div', {});
+let cached: { key: unknown[]; nodes: Node[] } | null = null;
+/** Rapport voor het paneel. Een lange tabel wordt enkel opnieuw opgebouwd als het rapport of de lagen wijzigen. */
+export function studyReport(app: App): Node[] {
+  const r = app.screening.report;
+  if (!r) return [];
+  const key = [r, ...app.layers.map((l) => `${l.config.url}|${l.config.name}`)];
+  if (cached && cached.key.length === key.length && cached.key.every((k, i) => k === key[i])) return cached.nodes;
+  const file = `doorlichting-${app.frame.lat.toFixed(4)}-${app.frame.lon.toFixed(4)}`;
+  const html = async () => reportHtml(r, await app.snapshot(1).then(dataUrl).catch(() => undefined));
   const add = (x: Result) => {
     const layer = themeLayer(x.theme);
     if (!layer) return false;
     const present = app.layers.some((l) => l.config.url === layer.config.url && l.config.name === layer.config.name);
-    const b = h('button', { class: 'quiet', disabled: present, onclick: () => { b.disabled = true; b.textContent = 'Staat op het model'; void app.addLayer(layer); } }, present ? 'Staat op het model' : 'Toon op het model');
-    return b;
+    return h('button', { class: 'quiet', disabled: present, onclick: () => void app.addLayer(layer) }, present ? 'Staat op het model' : 'Toon op het model');
   };
-  const draw = () => {
-    const r = app.screening.report;
-    if (!r) return;
-    const failed = r.results.some((x) => x.status === 'error');
-    const print = async () => {
-      const frame = h('iframe', { class: 'print', title: 'Afdruk', 'aria-hidden': 'true' });
-      frame.addEventListener('load', () => { frame.contentWindow!.addEventListener('afterprint', () => frame.remove()); frame.contentWindow!.print(); }, { once: true });
-      frame.srcdoc = await html(r);
-      document.body.append(frame);
-    };
-    const again = h('button', { onclick: async () => { again.disabled = true; again.textContent = 'Bezig…'; await app.screening.retry(); draw(); } }, 'Mislukte lagen opnieuw proberen');
-    holder.replaceChildren(h('div', { class: 'buttons' },
+  const print = async () => {
+    const frame = h('iframe', { class: 'print', title: 'Afdruk', 'aria-hidden': 'true' });
+    frame.addEventListener('load', () => { frame.contentWindow!.addEventListener('afterprint', () => frame.remove()); frame.contentWindow!.print(); }, { once: true });
+    frame.srcdoc = await html();
+    document.body.append(frame);
+  };
+  const again = h('button', { onclick: () => { again.disabled = true; again.textContent = 'Bezig…'; void app.screening.retry(); } }, 'Mislukte lagen opnieuw proberen');
+  const nodes = [
+    h('div', { class: 'buttons' },
       h('button', { class: 'primary', onclick: () => void print() }, 'Afdrukken of PDF'),
-      h('button', { onclick: async () => { download(new Blob([await html(r)], { type: 'text/html' }), `${file()}.html`); toast('Rapport gedownload.'); } }, 'Rapport (HTML)'),
-      h('button', { onclick: () => download(new Blob([toCsv(r)], { type: 'text/csv' }), `${file()}.csv`) }, 'Tabel (CSV)'), failed && again), reportBody(r, add));
-  };
-  draw();
-  dialog('Ruimtelijke doorlichting', holder, true);
+      h('button', { onclick: async () => { download(new Blob([await html()], { type: 'text/html' }), `${file}.html`); toast('Rapport gedownload.'); } }, 'Rapport (HTML)'),
+      h('button', { onclick: () => download(new Blob([toCsv(r)], { type: 'text/csv' }), `${file}.csv`) }, 'Tabel (CSV)'), r.results.some((x) => x.status === 'error') && again),
+    reportBody(r, add)];
+  cached = { key, nodes };
+  return nodes;
 }

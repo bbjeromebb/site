@@ -15,15 +15,17 @@ import type { ViewKind } from './scene/viewer';
 import { openDownload } from './ui/download';
 import { swipe, timeBar, timePanel } from './ui/time';
 import { askText, drawBar, measurePanel, presenting, viewsPanel, volumePanel, volumesPanel, zonesPanel } from './ui/design';
-import { formatArea, openReport } from './ui/screening';
+import { formatArea, studyReport } from './ui/screening';
 import { openSets, openShared } from './ui/sets';
 import { hasSet, isFavourite, readArea, readLink, toggleFavourite } from './services/sets';
+import { GROUPS, icon, isNarrow, loadLayout, REPORT_ICON, storeLayout, type Bar, type Group, type Side } from './ui/layout';
 import { openServices } from './ui/services';
 import { dialog, h, nl, numberField, select, slider, toast, toggle } from './ui/dom';
 
 const root = document.getElementById('app')!;
 const mapEl = h('div', { id: 'map' }), sceneEl = h('div', { id: 'scene' });
 const left = h('aside', { class: 'panel left', 'aria-label': 'Lagen en gebied' }), right = h('aside', { class: 'panel right', 'aria-label': 'Rapport en eigenschappen' });
+const nav = h('nav', { class: 'nav', 'aria-label': 'Onderdelen' }), strip = h('button', { class: 'strip', 'aria-label': 'Rapport uitklappen', onclick: () => fold('right', true) }, h('span', { 'aria-hidden': 'true' }, '‹'), h('span', {}, 'Rapport'));
 const bottom = h('div', { class: 'bar' }), rail = h('div', { class: 'rail' }), credits = h('div', { class: 'credits' }), legendEl = h('div', { class: 'legend' }), busy = h('div', { class: 'busy', role: 'status' });
 const modelInput = h('input', { type: 'file', multiple: true, hidden: true, id: 'files', accept: '.glb,.gltf,.bin,.obj,.mtl,.stl,.ply,.dae,.fbx,.3ds,.3mf,.ifc,.json,.cityjson,.gml,.xml,.geojson,.zip,.tif,.tiff,.png,.jpg,.jpeg,.webp' });
 const projectInput = h('input', { type: 'file', hidden: true, accept: '.json', id: 'project' });
@@ -31,7 +33,7 @@ const query = h('input', { type: 'search', placeholder: 'Adres, plaats of coörd
 const hits = h('ul', { class: 'hits', hidden: true });
 const top = h('header', { class: 'top' });
 const timeline = h('section', { class: 'timeline', 'aria-label': 'Tijdlijn', hidden: true });
-root.append(mapEl, sceneEl, top, left, right, rail, bottom, timeline, legendEl, credits, busy, modelInput, projectInput);
+root.append(mapEl, sceneEl, top, nav, left, right, strip, rail, bottom, timeline, legendEl, credits, busy, modelInput, projectInput);
 
 let phase: 'map' | 'model' = 'map';
 let queued = false;
@@ -81,6 +83,17 @@ const search = h('form', { class: 'search', role: 'search', onsubmit: async (e: 
 document.addEventListener('pointerdown', (e) => { if (!search.contains(e.target as Node)) hits.hidden = true; });
 
 // Panelen --------------------------------------------------------------------
+
+const layout = loadLayout();
+const arrange = () => { storeLayout(layout); refresh(); };
+/** Klapt het linkerpaneel of het rapport in of uit. Op een smal scherm is er plaats voor een van beide. */
+function fold(which: 'left' | 'right', on: boolean): void {
+  layout[which] = on; opened = false;
+  if (on && isNarrow()) layout[which === 'left' ? 'right' : 'left'] = false;
+  arrange();
+}
+const openGroup = (g: Group) => { const same = layout.group === g && layout.left; layout.group = g; left.scrollTop = 0; fold('left', !same); };
+const openSide = (side: Side) => { layout.side = side; right.scrollTop = 0; fold('right', true); };
 
 const open = new Map<string, boolean>();
 function section(title: string, initial: boolean, ...content: (Node | false | null | undefined)[]): HTMLElement {
@@ -156,12 +169,12 @@ function studyPanel(): (Node | false)[] {
     x.scope !== 'all' && !x.draft.length && button(x.picking ? 'Aanklikken stoppen' : x.scope === 'draw' ? 'Nieuwe grens tekenen' : 'Verder aanklikken', () => x.togglePicking(), x.picking ? 'on' : ''),
     usable && h('p', {}, `Oppervlakte: ${formatArea(x.area)}`),
     x.progress ? h('div', { class: 'sub' }, h('p', { role: 'status' }, `${x.progress.done} van ${x.progress.total} lagen bevraagd`), h('progress', { value: x.progress.done, max: x.progress.total, 'aria-label': 'Voortgang' }), button('Stoppen', () => x.cancel(), 'quiet'))
-      : button(x.report ? 'Opnieuw doorlichten' : 'Doorlichting starten', async () => { if (await x.run()) openReport(app); }, x.report ? '' : 'primary', !usable || !app.ready),
-    Boolean(x.report) && button('Rapport openen', () => openReport(app), 'primary'),
+      : button(x.report ? 'Opnieuw doorlichten' : 'Doorlichting starten', async () => { if (await x.run()) openSide('study'); }, x.report ? '' : 'primary', !usable || !app.ready),
+    Boolean(x.report) && button('Rapport tonen', () => openSide('study'), 'primary'),
   ];
 }
 
-function layersPanel(): Node[] {
+function contextPanel(): Node[] {
   const hiddenCount = app.hidden.size;
   return [
     section('Eigen 3D-gebouwen', true,
@@ -169,17 +182,6 @@ function layersPanel(): Node[] {
         h('input', { type: 'checkbox', checked: m.shown, 'aria-label': `${m.name} tonen`, onchange: (e: Event) => { m.shown = (e.target as HTMLInputElement).checked; app.rebuildBuildings(); refresh(); } }),
         h('button', { class: 'link', onclick: () => app.activate(m) }, m.name, h('small', {}, m.format))))) : h('p', { class: 'muted' }, 'IFC, GLB, OBJ, DAE, FBX, STL, PLY, 3DS, 3MF, CityJSON of CityGML. Je bestanden blijven in je browser.'),
       button('Gebouw opladen', () => modelInput.click(), 'add')),
-    section('Bouwvolumes en varianten', false, ...volumesPanel(app)),
-    section('Geowebservices en kaartlagen', true,
-      app.layers.length > 0 && h('ul', { class: 'layers' }, app.layers.map((l, i) => layerCard(l, i)).reverse()),
-      !app.layers.length && h('p', { class: 'muted' }, 'Leg een WMS, WMTS, WFS, OGC API, ArcGIS-dienst of XYZ-kaart over het terrein.'),
-      button('Dienst toevoegen', () => openServices(app), 'add'),
-      button('Laagsets', () => openSets(app))),
-    section('Afstandszones', false, ...zonesPanel(app)),
-    section('Meten en notities', false, ...measurePanel(app)),
-    section('Standpunten en presentatie', false, ...viewsPanel(app)),
-    section('Tijdreis', false, ...timePanel(app)),
-    section('Ruimtelijke doorlichting', false, ...studyPanel()),
     section('Terrein', false,
       elevationSelect(),
       select('Rasterdetail', String(s().detail), [['257', 'Grof'], ['513', 'Normaal'], ['1025', 'Fijn (trager)']].map(([v, t]) => [v, `${t}, ${nl(s().size / (Number(v) - 1), 1)} m`]), (v) => { s().detail = Number(v); void app.setElevation(s().elevation); }),
@@ -187,13 +189,6 @@ function layersPanel(): Node[] {
       toggle('Hoogtelijnen', s().contours, (v) => { s().contours = v; app.paint(); app.save(); }),
       select('Interval', String(s().interval), [['0', `Automatisch (${nl(app.interval, app.interval < 1 ? 2 : 0)} m)`], ...['0.25', '0.5', '1', '2', '5', '10', '20', '50'].map((v): [string, string] => [v, `${v.replace('.', ',')} m`])], (v) => { s().interval = Number(v); app.updateContours(); refresh(); }),
       toggle('Sokkel', s().block, (v) => { s().block = v; app.paint(); app.save(); })),
-    section('Analyse', false,
-      select('Kaart op het terrein', s().analysis, ANALYSES, (v) => { s().analysis = v as AnalysisKind; app.save(); void app.updateAnalysis(); }),
-      s().analysis !== 'none' && slider({ label: 'Dekking', value: s().analysisOpacity, min: 0.2, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%`, commit: (v) => { s().analysisOpacity = v; app.paint(); app.save(); } }),
-      toggle('Afstroomlijnen', s().streams, (v) => { s().streams = v; app.paint(); app.save(); }),
-      toggle('Waterpeil', s().flood, (v) => { s().flood = v; app.updateFlood(); refresh(); }),
-      s().flood && slider({ label: 'Peil', value: s().floodLevel, min: +app.hf.min.toFixed(1), max: +Math.max(app.hf.max, app.hf.min + 0.5).toFixed(1), step: 0.1, format: (v) => `${nl(v, 1)} m`, input: (v) => { s().floodLevel = v; app.updateFlood(); }, commit: () => refresh() }),
-      s().flood && (() => { const f = app.floodStats(); return h('p', { class: 'muted' }, `${nl(f.share * 100, 1)}% van het gebied en ${nl(f.buildings)} gebouwen liggen onder dit peil. Dijken, duikers en stroming zijn niet meegerekend.`); })()),
     section('Omgeving uit OpenStreetMap', false,
       app.osmFailed && app.ready && h('p', { class: 'muted' }, app.osm?.source === 'grb' ? 'OpenStreetMap antwoordde niet; gebouwen, wegen en water komen nu uit het GRB.' : 'De publieke servers van OpenStreetMap gaven geen gegevens.'),
       app.osmFailed && app.ready && button('OpenStreetMap opnieuw laden', () => void app.retryOsm()),
@@ -201,7 +196,26 @@ function layersPanel(): Node[] {
       toggle('Bomen', s().trees, (v) => { s().trees = v; app.rebuildBuildings(); app.save(); }, 'In bossen willekeurig geplaatst'),
       toggle('Wegen, water en groen', s().osm, (v) => { s().osm = v; app.paint(); app.save(); }),
       hiddenCount > 0 && button(`${hiddenCount} verborgen ${hiddenCount === 1 ? 'gebouw' : 'gebouwen'} terugzetten`, () => app.restoreHidden(), 'quiet')),
+    section('Geowebservices en kaartlagen', true,
+      app.layers.length > 0 && h('ul', { class: 'layers' }, app.layers.map((l, i) => layerCard(l, i)).reverse()),
+      !app.layers.length && h('p', { class: 'muted' }, 'Leg een WMS, WMTS, WFS, OGC API, ArcGIS-dienst of XYZ-kaart over het terrein.'),
+      button('Dienst toevoegen', () => openServices(app), 'add'),
+      button('Laagsets', () => openSets(app))),
   ];
+}
+
+function groupPanel(): Node[] {
+  const g = GROUPS.find((x) => x.id === layout.group)!;
+  const content = (...nodes: (Node | false)[]) => [h('div', { class: 'content' }, nodes)];
+  const body = {
+    context: contextPanel, design: () => content(...volumesPanel(app)), era: () => content(...timePanel(app)), study: () => content(...studyPanel()),
+    measure: () => [section('Afstandszones', true, ...zonesPanel(app)), section('Meten en notities', true, ...measurePanel(app)), section('Standpunten en presentatie', true, ...viewsPanel(app))],
+  }[g.id];
+  return [h('div', { class: 'paneltop' }, h('h2', {}, g.title), h('button', { class: 'icon', title: 'Inklappen', 'aria-label': 'Paneel inklappen', onclick: () => fold('left', false) }, '‹')), ...body()];
+}
+function navContent(): Node[] {
+  const item = (label: string, path: string, on: boolean, onclick: () => void, cls = '') => h('button', { class: cls, 'aria-expanded': String(on), onclick }, icon(path), h('span', {}, label));
+  return [...GROUPS.map((g) => item(g.label, g.icon, layout.left && layout.group === g.id, () => openGroup(g.id))), item('Rapport', REPORT_ICON, layout.right, () => fold('right', !layout.right), 'narrow')];
 }
 
 function modelPanel(): Node[] {
@@ -241,27 +255,61 @@ function report(): typeof reportValue {
 }
 const facts = (rows: [string, string][]) => h('dl', { class: 'facts' }, rows.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
 
-function infoPanel(): Node[] {
-  const out: Node[] = [];
-  const b = app.selection?.building;
-  if (b) out.push(h('div', { class: 'row head' }, h('h2', {}, b.name), h('button', { class: 'icon', 'aria-label': 'Selectie sluiten', onclick: () => { app.selection = null; app.info = null; app.rebuildBuildings(); refresh(); } }, '✕')),
+const deselect = () => { app.selection = null; app.info = null; app.rebuildBuildings(); refresh(); };
+function selectionPanel(): Node[] {
+  if (app.activeModel) return modelPanel();
+  if (app.design.selected) return volumePanel(app);
+  const out: (Node | false)[] = [];
+  const b = app.selection?.building, i = app.info;
+  const close = () => h('button', { class: 'icon', 'aria-label': 'Selectie sluiten', onclick: deselect }, '✕');
+  if (b) out.push(h('div', { class: 'row head' }, h('h2', {}, b.name), close()),
     h('p', { class: 'muted' }, `${app.selection!.source}${b.estimated ? ' · hoogte geschat' : b.measured ? ' · hoogte gemeten uit lidar (DHMV II)' : ''}`),
     numberField('Hoogte, m', b.height, 0.5, (v) => { app.setHeight(v); refresh(); }, 0.5),
-    b.properties ? h('details', {}, h('summary', {}, 'Attributen'), facts(Object.entries(b.properties).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, String(v)]))) : '' as unknown as Node,
+    b.properties !== undefined && h('details', {}, h('summary', {}, 'Attributen'), facts(Object.entries(b.properties).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, String(v)]))),
     h('div', { class: 'buttons' }, button('Verberg gebouw', () => app.hideSelected()), app.design.active ? button(`Slopen in ${app.design.active.name}`, () => { const { id } = b; app.selection = null; app.design.removeBuilding(id); }) : ''));
-  const i = app.info;
-  if (i) out.push(h('h2', {}, 'Punt'), facts([['Hoogte', `${nl(i.elevation, 2)} m`], ['Helling', `${nl(i.slope, 1)}°`], ['Lambert 72', `${nl(i.lambert[0])} / ${nl(i.lambert[1])}`], ['Lat, lon', `${i.lat.toFixed(5)}, ${i.lon.toFixed(5)}`]]),
+  if (i) out.push(h('div', { class: 'row head' }, h('h2', {}, 'Punt'), !b && close()), facts([['Hoogte', `${nl(i.elevation, 2)} m`], ['Helling', `${nl(i.slope, 1)}°`], ['Lambert 72', `${nl(i.lambert[0])} / ${nl(i.lambert[1])}`], ['Lat, lon', `${i.lat.toFixed(5)}, ${i.lon.toFixed(5)}`]]),
     app.basin ? h('div', {}, h('p', { class: 'muted' }, `Afstroomgebied binnen het kader: ${nl(app.basin.area / 1e4, 2)} ha.`), button('Afstroomgebied wissen', () => app.clearBasin(), 'quiet')) : button('Toon afstroomgebied', () => app.showBasin(), 'quiet'),
-    ...i.layers.map((l) => h('div', { class: 'feature' }, h('strong', {}, l.title), h('pre', {}, l.text.slice(0, 4000)))), ...(i.pending ? [h('p', { class: 'muted' }, 'Kaartlagen worden bevraagd…')] : []));
-  if (app.ready) {
-    const r = report();
-    out.push(h('h2', {}, 'Gebiedsrapport'), facts([
-      ['Hoogte', `${nl(r.min, 1)} tot ${nl(r.max, 1)} m`], ['Reliëf', `${nl(r.max - r.min, 1)} m`], ['Gemiddelde helling', `${nl(r.slope, 1)}°`], ['Steiler dan 10°', `${nl(r.steep * 100, 1)}%`], ['Berging in laagtes', `${nl(r.ponding)} m³`],
-      ['Gebouwen', nl(r.buildings)], ['Bebouwd', `${nl((r.footprint / s().size ** 2) * 100, 1)}%`], ['Bouwvolume', `${nl(r.volume / 1000)} × 1000 m³`], ['Hoogte geschat', r.buildings ? `${nl((r.estimated / r.buildings) * 100)}%` : '-'],
-      ['Wegen', app.osm && !app.osm.source ? `${nl(r.roads / 1000, 1)} km` : '-'], ['Zon op / onder', `${r.sunrise} / ${r.sunset}`]]));
+    ...i.layers.map((l) => h('div', { class: 'feature' }, h('strong', {}, l.title), h('pre', {}, l.text.slice(0, 4000)))), i.pending && h('p', { class: 'muted' }, 'Kaartlagen worden bevraagd…'));
+  if (!out.length) out.push(h('p', { class: 'muted' }, 'Klik op het model om een punt, gebouw of volume te bekijken.'));
+  return out.filter((x) => x !== false);
+}
+function areaReport(): Node[] {
+  if (!app.ready) return [h('p', { class: 'muted' }, 'Het rapport verschijnt zodra het model klaar is.')];
+  const r = report();
+  return [facts([
+    ['Hoogte', `${nl(r.min, 1)} tot ${nl(r.max, 1)} m`], ['Reliëf', `${nl(r.max - r.min, 1)} m`], ['Gemiddelde helling', `${nl(r.slope, 1)}°`], ['Steiler dan 10°', `${nl(r.steep * 100, 1)}%`], ['Berging in laagtes', `${nl(r.ponding)} m³`],
+    ['Gebouwen', nl(r.buildings)], ['Bebouwd', `${nl((r.footprint / s().size ** 2) * 100, 1)}%`], ['Bouwvolume', `${nl(r.volume / 1000)} × 1000 m³`], ['Hoogte geschat', r.buildings ? `${nl((r.estimated / r.buildings) * 100)}%` : '-'],
+    ['Wegen', app.osm && !app.osm.source ? `${nl(r.roads / 1000, 1)} km` : '-'], ['Zon op / onder', `${r.sunrise} / ${r.sunset}`]])];
+}
+function studySide(): Node[] {
+  const x = app.screening;
+  if (x.report) return studyReport(app);
+  if (x.progress) return [h('p', { class: 'muted' }, 'De doorlichting loopt. Het rapport verschijnt hier.')];
+  return [h('p', { class: 'muted' }, 'Nog geen doorlichting voor dit gebied.'), ...(x.available ? [button('Doorlichting instellen', () => { layout.group = 'study'; fold('left', true); })] : [])];
+}
+const SIDES: [Side, string][] = [['selection', 'Selectie'], ['area', 'Gebied'], ['study', 'Doorlichting']];
+function sidePanel(): Node[] {
+  return [h('div', { class: 'paneltop' },
+    h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Rapport' }, SIDES.map(([k, t]) => h('button', { role: 'tab', 'aria-selected': String(layout.side === k), onclick: () => { layout.side = k; right.scrollTop = 0; arrange(); } }, t))),
+    h('button', { class: 'icon', title: 'Inklappen', 'aria-label': 'Rapport inklappen', onclick: () => fold('right', false) }, '›')),
+  ...{ selection: selectionPanel, area: areaReport, study: studySide }[layout.side]()];
+}
+let picked: unknown = null;
+/** Door een klik in het model geopend, en dus weer dicht zodra de selectie vervalt. */
+let opened = false;
+let before: Side = 'area';
+/** Een nieuwe selectie komt meteen in beeld; vervalt ze, dan keert het vorige tabblad terug. */
+function followSelection(): void {
+  const now = app.activeModel ?? app.design.selected ?? app.info ?? app.selection;
+  if (now === picked) return;
+  if (now) {
+    if (layout.side !== 'selection') { before = layout.side; layout.side = 'selection'; right.scrollTop = 0; }
+    if (!layout.right) { layout.right = true; opened = true; }
+  } else {
+    if (layout.side === 'selection') layout.side = before;
+    if (opened) { layout.right = false; opened = false; }
   }
-  if (!i && !b) out.push(h('p', { class: 'muted' }, 'Klik op het model om een punt of gebouw te bevragen.'));
-  return out.filter((x) => x instanceof Node);
+  picked = now;
 }
 
 function barContent(): Node[] {
@@ -269,18 +317,44 @@ function barContent(): Node[] {
   const clock = (t: number) => `${String(Math.floor(t)).padStart(2, '0')}:${String(Math.floor((t % 1) * 60)).padStart(2, '0')} · ${sun()}`;
   const time = slider({ label: 'Uur', value: s().time, min: 0, max: 23.9, step: 0.1, format: clock, input: (v) => { s().time = v; app.updateSun(); }, commit: () => app.save() });
   app.onTime = () => { time.querySelector('input')!.value = String(s().time); time.querySelector('output')!.textContent = clock(s().time); };
-  return [h('div', { class: 'line' },
-    h('div', { class: 'seg', role: 'group', 'aria-label': 'Stijl' }, Object.entries(THEMES).map(([k, t]) => h('button', { 'aria-pressed': String(s().theme === k), onclick: () => { s().theme = k; app.rebuildBuildings(); app.paint(); app.updateSection(); app.save(); refresh(); } }, t.name))),
-    slider({ label: 'Verticaal', value: s().exaggeration, min: 1, max: 5, step: 0.25, format: (v) => `× ${nl(v, 2)}`, commit: (v) => { s().exaggeration = v; app.rebuildTerrain(); app.updateSection(); app.save(); } }),
-    slider({ label: 'Lagen uiteen', value: s().explode, min: 0, max: 3, step: 0.25, id: 'explode', format: (v) => (v ? `× ${nl(v, 2)}` : 'uit'), commit: (v) => { s().explode = v; app.paint(); app.setView(app.viewer.kind); } })), h('div', { class: 'line' },
-    h('label', { class: 'field date' }, h('span', {}, 'Datum'), h('input', { type: 'date', value: s().date, onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v) { s().date = v; app.updateSun(); app.save(); if (s().analysis === 'sun') void app.updateAnalysis(); refresh(); } } })),
-    time,
-    h('div', { class: 'toggles' },
-      h('button', { 'aria-pressed': String(app.playing), onclick: () => { app.playing = !app.playing; app.save(); refresh(); } }, app.playing ? 'Pauze' : 'Speel dag'),
-      h('button', { 'aria-pressed': String(s().sunPaths), onclick: () => { s().sunPaths = !s().sunPaths; app.updateSun(); app.save(); refresh(); } }, 'Zonnebanen'),
-      h('button', { 'aria-pressed': String(app.rain.running), onclick: () => app.toggleRain() }, 'Afstroming'),
-      h('button', { 'aria-pressed': String(app.viewer.spin > 0), onclick: () => { app.viewer.spin = app.viewer.spin ? 0 : 1.2; refresh(); } }, 'Draai rond'))),
-  ];
+  const press = (text: string, on: boolean, onclick: () => void) => h('button', { 'aria-pressed': String(on), onclick }, text);
+  const analyse = (v: string) => { s().analysis = v as AnalysisKind; app.save(); void app.updateAnalysis(); };
+  const lines: Record<Bar, () => (Node | false)[]> = {
+    look: () => [
+      h('div', { class: 'seg', role: 'group', 'aria-label': 'Stijl' }, Object.entries(THEMES).map(([k, t]) => press(t.name, s().theme === k, () => { s().theme = k; app.rebuildBuildings(); app.paint(); app.updateSection(); app.save(); refresh(); }))),
+      slider({ label: 'Verticaal', value: s().exaggeration, min: 1, max: 5, step: 0.25, format: (v) => `× ${nl(v, 2)}`, commit: (v) => { s().exaggeration = v; app.rebuildTerrain(); app.updateSection(); app.save(); } }),
+      slider({ label: 'Lagen uiteen', value: s().explode, min: 0, max: 3, step: 0.25, id: 'explode', format: (v) => (v ? `× ${nl(v, 2)}` : 'uit'), commit: (v) => { s().explode = v; app.paint(); app.setView(app.viewer.kind); } }),
+      press('Draai rond', app.viewer.spin > 0, () => { app.viewer.spin = app.viewer.spin ? 0 : 1.2; refresh(); })],
+    sun: () => [
+      h('label', { class: 'field date' }, h('span', {}, 'Datum'), h('input', { type: 'date', value: s().date, onchange: (e: Event) => { const v = (e.target as HTMLInputElement).value; if (v) { s().date = v; app.updateSun(); app.save(); if (s().analysis === 'sun') void app.updateAnalysis(); refresh(); } } })),
+      time,
+      h('div', { class: 'toggles' }, press(app.playing ? 'Pauze' : 'Speel dag', app.playing, () => { app.playing = !app.playing; app.save(); refresh(); }), press('Zonnebanen', s().sunPaths, () => { s().sunPaths = !s().sunPaths; app.updateSun(); app.save(); refresh(); }),
+        press('Zonurenkaart', s().analysis === 'sun', () => analyse(s().analysis === 'sun' ? 'none' : 'sun')))],
+    analysis: () => [
+      select('Kaart op het terrein', s().analysis, ANALYSES, analyse),
+      s().analysis !== 'none' && slider({ label: 'Dekking', value: s().analysisOpacity, min: 0.2, max: 1, step: 0.05, format: (v) => `${Math.round(v * 100)}%`, commit: (v) => { s().analysisOpacity = v; app.paint(); app.save(); } }),
+      h('div', { class: 'toggles' }, press('Afstroomlijnen', s().streams, () => { s().streams = !s().streams; app.paint(); app.save(); refresh(); }), press('Bewegende afstroming', app.rain.running, () => app.toggleRain()), press('Waterpeil', s().flood, () => { s().flood = !s().flood; app.updateFlood(); refresh(); })),
+    ],
+  };
+  const tabs: [Bar, string][] = [['look', 'Weergave'], ['sun', 'Zon en schaduw'], ['analysis', 'Terreinanalyse']];
+  return [
+    h('div', { class: 'tabs', role: 'tablist', 'aria-label': 'Beeld en analyse' }, tabs.map(([k, t]) => h('button', { role: 'tab', 'aria-selected': String(layout.bar === k), onclick: () => { layout.bar = k; bottom.scrollLeft = 0; arrange(); } }, t))),
+    h('div', { class: 'line' }, lines[layout.bar]())];
+}
+
+/** Legende van de analysekaart, met daaronder het waterpeil: beide horen bij wat je op het model ziet. */
+function legendContent(): Node[] {
+  const l = app.legend, out: Node[] = [];
+  if (l) {
+    out.push(h('strong', {}, l.title, l.unit && h('small', {}, l.unit)), h('div', { class: l.categorical ? 'swatches' : 'ramp', style: l.categorical ? '' : `--ramp:linear-gradient(90deg,${l.stops.map((x) => x.color).join(',')})` }, l.stops.map((x) => h('span', { style: `--c:${x.color}` }, x.label))));
+    if (l.note) out.push(h('small', {}, l.note));
+  }
+  if (s().flood) {
+    const f = app.floodStats();
+    out.push(h('div', { class: 'flood' }, slider({ label: 'Waterpeil', value: s().floodLevel, min: +app.hf.min.toFixed(1), max: +Math.max(app.hf.max, app.hf.min + 0.5).toFixed(1), step: 0.1, format: (v) => `${nl(v, 1)} m`, input: (v) => { s().floodLevel = v; app.updateFlood(); }, commit: () => refresh() }),
+      h('small', {}, `${nl(f.share * 100, 1)}% van het gebied en ${nl(f.buildings)} gebouwen liggen onder dit peil. Dijken, duikers en stroming zijn niet meegerekend.`)));
+  }
+  return out;
 }
 
 function railContent(): Node[] {
@@ -315,9 +389,12 @@ function render(): void {
       ? [h('span', { class: 'grow' }), button('Nieuw gebied', () => setPhase('map')), button('Importeren', () => modelInput.click()), button('Project bewaren', async () => { try { download(await app.projectBlob(), 'terreinmodel-project.json'); } catch (e) { toast(message(e), 'error'); } }), button('Downloaden', () => { if (app.ready) openDownload(app); }, 'primary')]
       : [search, h('span', { class: 'grow' }), button('Project openen', () => projectInput.click())]));
   }
-  swap(left, model ? layersPanel() : areaPanel());
+  if (model) followSelection();
+  const { classList } = document.body;
+  classList.toggle('left-closed', !layout.left); classList.toggle('right-closed', !layout.right); classList.toggle('wide-report', layout.side === 'study' && Boolean(app.screening.report));
+  swap(left, model ? groupPanel() : areaPanel());
   if (model) {
-    swap(right, app.activeModel ? modelPanel() : app.design.selected ? volumePanel(app) : infoPanel());
+    swap(nav, navContent()); swap(right, sidePanel());
     swap(bottom, barContent()); swap(rail, railContent());
     const era = app.era.active && app.ready;
     timeline.hidden = !era;
@@ -325,9 +402,9 @@ function render(): void {
     if (era) swap(timeline, timeBar(app));
     document.body.style.setProperty('--timeline', `${era ? timeline.offsetHeight + 22 : 0}px`);
     divider.update(); hint.update();
-    const l = app.legend;
-    legendEl.hidden = !l;
-    if (l) legendEl.replaceChildren(h('strong', {}, l.title, l.unit && h('small', {}, l.unit)), h('div', { class: l.categorical ? 'swatches' : 'ramp', style: l.categorical ? '' : `--ramp:linear-gradient(90deg,${l.stops.map((x) => x.color).join(',')})` }, l.stops.map((x) => h('span', { style: `--c:${x.color}` }, x.label))), l.note ? h('small', {}, l.note) : '');
+    const lines = legendContent();
+    legendEl.hidden = !lines.length;
+    if (lines.length) swap(legendEl, lines);
     credits.textContent = app.attributions.join(' · ');
   }
   busy.hidden = !app.busy; busy.textContent = 'Gegevens laden…';
@@ -360,7 +437,7 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape' && app.screening.picking) { app.screening.togglePicking(); return; }
-  if (e.key === 'Escape' && (app.activeModel || app.selection || design.selected)) { design.select(null); app.activate(null); app.info = null; app.rebuildBuildings(); refresh(); }
+  if (e.key === 'Escape' && (app.activeModel || app.selection || app.info || design.selected)) { design.select(null); app.activate(null); app.info = null; app.rebuildBuildings(); refresh(); }
   if (e.key === 'Delete') { if (app.activeModel) app.removeModel(app.activeModel); else if (design.selected) design.removeVolume(design.selected); else app.hideSelected(); }
 });
 

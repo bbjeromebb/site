@@ -37,6 +37,19 @@ npm run dev
 | Zichten | Perspectief, axonometrie, plan, snede, lagen uiteen |
 | Export | GLB, OBJ, STL, DXF, SVG, GeoTIFF, GeoJSON, PNG, laser-SVG |
 
+## Indeling van het scherm
+
+| Plaats | Inhoud |
+| --- | --- |
+| Links, Context | Eigen 3D-gebouwen, terrein, omgeving uit OpenStreetMap, geowebservices |
+| Links, Ontwerp | Bouwvolumes en varianten |
+| Links, Meten | Afstandszones, meten en notities, standpunten |
+| Links, Tijdreis en Doorlichting | Elk een eigen onderdeel |
+| Rechts, inklapbaar | Selectie, gebiedsrapport en rapport van de ruimtelijke doorlichting |
+| Onder het model | Weergave, zon en schaduw, terreinanalyse |
+
+De app onthoudt in de browser welke panelen open staan. Op een smal scherm staan de onderdelen onderaan en delen het linkerpaneel en het rapport dezelfde plek.
+
 Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC met `IfcMapConversion`, komen vanzelf op hun plaats.
 
 ## Beperkingen
