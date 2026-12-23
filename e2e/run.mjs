@@ -26,7 +26,8 @@ async function openPage(options = {}) {
     const reply = (contentType, body) => route.fulfill({ contentType, body, headers: cors });
     if (u.host === 'tile.openstreetmap.org') return reply('image/png', fx.png(256, 256, (x, y) => (x < 0.01 || y < 0.01 ? [200, 200, 195, 255] : [235, 235, 230, 255])));
     if (u.host.includes('overpass') && options.osmDown?.()) return reply('application/xhtml+xml', '<?xml version="1.0"?><html><body><p><strong>Error</strong>: runtime error: The server is probably too busy to handle your request.</p></body></html>');
-    if (u.host.includes('overpass')) return reply('application/json', fx.overpass());
+    if (u.host.includes('overpass') && options.osmWait) await options.osmWait(u.host);
+    if (u.host.includes('overpass')) return reply('application/json', fx.overpass()).catch(() => {});
     if (u.pathname.includes('el-dsm')) return options.noWcs ? route.fulfill({ status: 503, headers: cors }) : reply('image/tiff', fx.geotiff(+q.width, +q.height, q.bbox.split(',').map(Number), 9));
     if (u.pathname.includes('el-dtm')) return options.noWcs ? route.fulfill({ status: 503, headers: cors }) : reply('image/tiff', fx.geotiff(+q.width, +q.height, q.bbox.split(',').map(Number)));
     if (u.host === 'dienst.test' && q.service === 'WMS') {
@@ -53,7 +54,7 @@ async function openPage(options = {}) {
   await page.goto(`${base}${options.hash ?? ''}`);
   return { page, seen };
 }
-const idle = (page) => page.waitForFunction(() => document.querySelector('.busy').hidden && document.querySelectorAll('.right :is(.facts dd, h2)').length > 0, null, { timeout: 60000 });
+const idle = (page) => page.waitForFunction(() => document.querySelector('.busy').hidden && document.body.dataset.osm !== 'loading' && document.querySelectorAll('.right :is(.facts dd, h2)').length > 0, null, { timeout: 60000 });
 // De app tekent panelen in het volgende beeld: wacht dus tot de knop de nieuwe toestand toont.
 const tab = async (page, name) => { await page.getByRole('tab', { name, exact: true }).click(); await page.getByRole('tab', { name, exact: true, selected: true }).waitFor(); };
 /** Opent een onderdeel in de navigatie, zonder het weer dicht te klikken als het al open staat. */
@@ -225,6 +226,21 @@ async function fallback() {
     check(`OSM opnieuw geladen, ${plek}`, (await p.locator('.credits').textContent()).includes('OpenStreetMap'), await fact(p, 'Gebouwen'));
     await p.close();
   }
+  // Trage hoofdserver: het GRB staat er meteen en de tweede server neemt over.
+  let release; const gate = new Promise((r) => { release = r; }), asked = [];
+  const slow = await openPage({ osmWait: async (host) => { asked.push(host); if (host === 'overpass-api.de') await new Promise((r) => setTimeout(r, 25000)); else await gate; } }), q = slow.page;
+  const t0 = Date.now(); await q.getByRole('button', { name: 'Maak 3D-model' }).click();
+  await q.waitForFunction(() => document.querySelector('.credits').textContent.includes('Referentiebestand') && document.querySelector('.busy').hidden, null, { timeout: 15000 });
+  check('GRB staat er terwijl OSM nog laadt', (await q.evaluate(() => document.body.dataset.osm)) === 'loading' && Number(await fact(q, 'Gebouwen')) === 2, `${Date.now() - t0} ms`);
+  await q.mouse.click(720, 450); await q.waitForTimeout(200);
+  await q.waitForTimeout(6000); release(); await idle(q);
+  check('tweede server neemt over', asked.join() === 'overpass-api.de,overpass.private.coffee' && Number(await fact(q, 'Gebouwen')) > 50 && Date.now() - t0 < 20000, `${asked.join()} ${Date.now() - t0} ms`);
+  // Na herladen en in een kleiner gebied komt alles uit de browser.
+  await q.reload(); await q.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(q);
+  check('OSM uit de browser na herladen', asked.length === 2 && Number(await fact(q, 'Gebouwen')) > 50);
+  await q.getByRole('button', { name: 'Nieuw gebied' }).click(); await q.locator('#size').fill('600'); await q.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(q);
+  check('kleiner gebied uit de browser', asked.length === 2 && Number(await fact(q, 'Gebouwen')) > 10, await fact(q, 'Gebouwen'));
+  await q.close();
   const phone = await openPage({ viewport: { width: 390, height: 844 } });
   await phone.page.screenshot({ path: `${out}10-gsm-kaart.png` });
   await phone.page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(phone.page); await phone.page.waitForTimeout(500);
@@ -447,11 +463,24 @@ async function design() {
   check('vloeroppervlakte volgt de bouwlagen', near(num(await fact(page, 'Bruto vloeroppervlakte')), 3 * num(await fact(page, 'Grondvlak')), 3));
   await page.getByLabel('Bouwlagen').fill('5'); await page.getByLabel('Bouwlagen').press('Tab');
   await page.getByLabel('Dakvorm').selectOption('gable'); await page.getByLabel('Dakhoogte, m').fill('8'); await page.getByLabel('Dakhoogte, m').press('Tab');
+  await page.locator('.right dd', { hasText: '23,0 m' }).waitFor({ timeout: 3000 }).catch(() => {});
   check('hoogte met zadeldak', (await fact(page, 'Totale hoogte')) === '23,0 m', await fact(page, 'Totale hoogte'));
   await page.keyboard.press('Escape'); await page.getByRole('tab', { name: 'Gebied', exact: true, selected: true }).waitFor(); check('rapport keert terug na de selectie', true);
   const inA = Number(await fact(page, 'Gebouwen'));
   check('bestaande gebouwen onder het volume verdwijnen', inA < before, `${before} -> ${inA}`);
   check('schets staat bij het beeld', (await page.locator('.left-tag').innerText()) === 'Variant A (schets)');
+
+  // Kopie met een klik op de nieuwe plek, in dezelfde variant.
+  await page.getByRole('button', { name: 'Volume 1 kopiëren' }).click(); await page.locator('.hint', { hasText: 'Klik waar de kopie moet komen' }).waitFor();
+  await page.mouse.move(...at(-150, 160)); await page.waitForTimeout(150); await page.screenshot({ path: `${out}25-kopie.png` });
+  await click(-150, 160); await page.locator('.left .list li', { hasText: 'Volume 1 kopie' }).waitFor(); await click(190, 160); await page.locator('.left .list li', { hasText: 'Volume 1 kopie 2' }).waitFor();
+  await click(495, 160); await page.locator('.toast.error', { hasText: 'buiten het gebied' }).waitFor();
+  check('kopieën in dezelfde variant', (await page.locator('.left .list li').count()) === 3 && (await page.getByLabel('Toestand in het model').locator('option').count()) === 2);
+  await page.keyboard.press('Escape'); await page.locator('.hint').waitFor({ state: 'hidden' });
+  await page.locator('.left .list').getByRole('button', { name: /^Volume 1 kopie ?5/ }).click(); await page.getByRole('heading', { name: 'Volume 1 kopie' }).waitFor();
+  check('kopie houdt maat en dak', near(num(await fact(page, 'Grondvlak')), 9600, 250) && (await fact(page, 'Totale hoogte')) === '23,0 m', await fact(page, 'Grondvlak'));
+  await page.keyboard.press('Escape');
+  for (const n of ['Volume 1 kopie 2', 'Volume 1 kopie']) await page.getByRole('button', { name: `${n} verwijderen`, exact: true }).click();
 
   await page.getByRole('button', { name: 'Variant kopiëren' }).click();
   await page.getByRole('button', { name: 'Volume 1 verwijderen' }).click();
@@ -564,8 +593,75 @@ async function survey() {
   await other.close();
 }
 
+const addService = async (page, service) => {
+  await go(page, 'Context'); await page.getByRole('button', { name: 'Dienst toevoegen' }).click();
+  await page.getByLabel('Adres van de dienst').fill(`https://dienst.test/ows?service=${service}`); await page.getByRole('button', { name: 'Lagen ophalen' }).click();
+  await page.getByRole('button', { name: 'Toevoegen', exact: true }).click(); await page.getByRole('button', { name: 'Sluiten', exact: true }).click();
+};
+/** Kaartlagen elk apart naar DXF en pdf. */
+async function layers() {
+  const { page } = await openPage();
+  await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
+  await addService(page, 'WMS'); await addService(page, 'WFS'); await idle(page);
+  await page.waitForFunction(() => document.querySelectorAll('.layer.ready').length === 2);
+  await page.getByRole('button', { name: /opslaan als DXF of pdf/ }).first().click();
+  const names = await page.locator('.perlayer .candidates strong').allInnerTexts(); check('elke laag in de lijst', names.length === 2, names.join(', '));
+  await page.getByLabel('Gebouwen en wegen als ondergrond in de pdf').check();
+  const get = async (label, file) => { const [d] = await Promise.all([page.waitForEvent('download'), page.locator('dialog').getByRole('button', { name: label, exact: true }).click()]); await d.saveAs(`${out}${file}`); return { name: d.suggestedFilename(), data: readFileSync(`${out}${file}`) }; };
+  const kinds = await page.locator('.perlayer .candidates small').allInnerTexts(), vector = names[kinds.findIndex((k) => k.startsWith('Lijnen'))], image = names[kinds.findIndex((k) => k === 'Kaartbeeld')];
+  const a = await get(`${vector} als DXF`, 'laag-vector.dxf'); check('vectorlaag als DXF', a.name.endsWith('.dxf') && a.data.toString('latin1').split('POLYLINE').length === 3, a.name);
+  const b = await get(`${image} als DXF`, 'laag-beeld.zip'); check('beeldlaag als zip met DXF en beeld', b.name.endsWith('.zip') && ['.dxf', '.png', '.pgw'].every((x) => b.data.includes(x)), b.name);
+  for (const [n, f] of [[vector, 'laag-vector.pdf'], [image, 'laag-beeld.pdf'], ['Alle lagen', 'lagen.pdf']]) { const p = await get(`${n} als pdf`, f); check(`${n} als pdf`, p.name.endsWith('.pdf') && p.data.toString('latin1', 0, 8) === '%PDF-1.4', `${p.name} ${Math.round(p.data.length / 1024)} kB`); }
+  await get('Alle lagen als DXF', 'lagen.zip');
+  await page.locator('.perlayer').scrollIntoViewIfNeeded(); await page.screenshot({ path: `${out}30-lagen-apart.png` });
+  await page.close();
+}
+/** Een beeld delen via een link. */
+async function share() {
+  const { page, at, click, open } = await planView();
+  await addService(page, 'WFS'); await page.waitForFunction(() => document.querySelectorAll('.layer.ready').length === 1);
+  await open('Ontwerp'); await page.getByRole('button', { name: 'Rechthoek tekenen' }).click(); for (const p of [[-60, -40], [60, -40], [60, 40]]) await click(...p);
+  await page.getByRole('heading', { name: 'Volume 1' }).waitFor(); await page.keyboard.press('Escape');
+  await open('Meten'); await page.getByRole('button', { name: 'Afstand', exact: true }).click(); await click(-200, 200); await click(200, 200); await page.getByRole('button', { name: 'Klaar' }).click();
+  await go(page, 'Weergave'); await page.getByRole('button', { name: 'Donker' }).click();
+  await go(page, 'Analyse'); await page.getByLabel('Kaart op het terrein').selectOption('slope');
+  await page.getByRole('button', { name: 'Persp' }).click();
+  // Een eigen camerastand: gedraaid en ingezoomd.
+  const [cx, cy] = at(0, 0); await page.mouse.move(cx, cy); await page.mouse.down({ button: 'right' }); await page.mouse.move(cx + 160, cy - 40, { steps: 6 }); await page.mouse.up({ button: 'right' }); await page.mouse.wheel(0, -400);
+  await page.locator('.nav').getByRole('button', { name: 'Analyse', exact: true }).click(); if (await page.locator('.right').isVisible()) await page.locator('.right').getByRole('button', { name: /inklappen/i }).click();
+  await page.waitForTimeout(1500);
+  const shot = async (p, file) => { const s = await p.locator('#scene canvas').screenshot({ path: `${out}${file}` }); return s.toString('base64'); };
+  const mine = await shot(page, '31-gedeeld-afzender.png');
+  await page.getByRole('button', { name: 'Delen' }).click(); await page.getByLabel('Titel, niet verplicht').fill('Zicht op variant A');
+  await page.waitForFunction(() => !document.querySelector('dialog .primary').disabled); await page.waitForTimeout(400);
+  const link = await page.getByLabel('Link naar dit beeld').inputValue(); check('link naar het beeld', /#[\d.]+,[\d.]+,1000&zicht=/.test(link), `${link.length} tekens`);
+  await page.screenshot({ path: `${out}32-delen.png` });
+  // Ontvanger met eigen werk in de browser.
+  const { page: other } = await openPage(); await other.evaluate(() => localStorage.setItem('terreinmodel.ontwerp.v1', JSON.stringify({ variants: [{ id: 'e', name: 'Eigen variant', color: '#e0a458', volumes: [], removed: [] }], active: 'e' })));
+  const hash = link.slice(link.indexOf('#'));
+  await other.goto('about:blank'); await other.goto(`${base}${hash}`);
+  await other.locator('dialog', { hasText: 'dienst.test' }).waitFor(); check('onbekende dienst vraagt toestemming', true); await other.getByRole('button', { name: 'Openen', exact: true }).click();
+  await other.waitForFunction(() => document.body.dataset.osm === 'ready' && document.querySelector('.busy').hidden, null, { timeout: 60000 }); await other.locator('.guest', { hasText: 'Zicht op variant A' }).waitFor(); await other.waitForTimeout(1200);
+  await other.evaluate(() => { for (const e of document.querySelectorAll('.guest,.toasts,.toast')) e.style.visibility = 'hidden'; });
+  const theirs = await shot(other, '33-gedeeld-ontvanger.png');
+  const differ = await page.evaluate(async ([x, y]) => {
+    const px = async (b) => { const i = new Image(); i.src = `data:image/png;base64,${b}`; await i.decode(); const c = document.createElement('canvas'); c.width = i.width; c.height = i.height; const g = c.getContext('2d'); g.drawImage(i, 0, 0); return g.getImageData(0, 0, c.width, c.height); };
+    const [p, q] = [await px(x), await px(y)]; if (p.width !== q.width || p.height !== q.height) return `${p.width}x${p.height} / ${q.width}x${q.height}`;
+    let n = 0; for (let i = 0; i < p.data.length; i += 4) if (Math.abs(p.data[i] - q.data[i]) + Math.abs(p.data[i + 1] - q.data[i + 1]) + Math.abs(p.data[i + 2] - q.data[i + 2]) > 60) n++; return n / (p.data.length / 4);
+  }, [mine, theirs]);
+  check('ontvanger ziet hetzelfde beeld', typeof differ === 'number' && differ < 0.005, typeof differ === 'number' ? `${(differ * 100).toFixed(2)}% van de pixels wijkt af` : differ);
+  check('eigen werk van de ontvanger blijft bewaard', (await other.evaluate(() => localStorage.getItem('terreinmodel.ontwerp.v1'))).includes('Eigen variant') && other.url().includes('zicht='));
+  await other.reload(); await other.getByRole('button', { name: 'Openen', exact: true }).click(); await other.locator('.guest').waitFor(); check('herladen toont het beeld opnieuw', true);
+  await other.getByRole('button', { name: 'Naar eigen werk' }).click(); await other.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(other); await go(other, 'Ontwerp');
+  check('terug naar het eigen werk', (await other.getByLabel('Toestand in het model').locator('option:checked').innerText()) === 'Eigen variant'); await other.close();
+  const phone = await openPage({ viewport: { width: 390, height: 844 }, hash }); await phone.page.getByRole('button', { name: 'Openen', exact: true }).click(); await phone.page.waitForFunction(() => document.body.dataset.osm === 'ready' && document.querySelector('.busy').hidden, null, { timeout: 60000 }); await phone.page.waitForTimeout(800);
+  await phone.page.screenshot({ path: `${out}34-gedeeld-gsm.png` }); const top = phone.page.locator('.top button').last(), r = await top.boundingBox(); check('gsm: knoppen passen in de kop', r.x + r.width <= 390, String(Math.round(r.x + r.width))); await phone.page.close();
+  const bad = await openPage({ hash: hash.slice(0, -40) }); await bad.page.locator('.toast.error', { hasText: 'onvolledig of beschadigd' }).waitFor(); check('afgekapte link leesbaar gemeld', true); await bad.page.close();
+  await page.close();
+}
+
 const only = process.argv[2];
-const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey };
+const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

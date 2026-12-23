@@ -9,16 +9,16 @@ import { distances, fromGeometry, shapeOf, type Shape } from './distance';
 import { Overlay, type Label, type P3, type Path } from './overlay';
 import { boundingRectangle, buildVolume, centroid, eaves, rectangle, signedArea, totalHeight, type Volume } from './volume';
 
-export type ToolKind = 'polygon' | 'rectangle' | 'distance' | 'area' | 'note' | 'zone-point' | 'zone-line' | 'zone-area' | 'zone-feature';
+export type ToolKind = 'polygon' | 'rectangle' | 'distance' | 'area' | 'note' | 'zone-point' | 'zone-line' | 'zone-area' | 'zone-feature' | 'copy';
 interface Spot { x: number; z: number; /** Hoogte boven het maaiveld. */ up: number }
-export interface Tool { kind: ToolKind; points: Spot[]; hover: Spot | null }
+export interface Tool { kind: ToolKind; points: Spot[]; hover: Spot | null; /** Volume waarvan kopieën geplaatst worden. */ source?: Volume }
 export interface ZoneCount { title: string; inside: number; total: number; footprint?: number }
 export interface VolumeFigures { footprint: number; floor: number; height: number; length: number; width: number }
 
 /** Punten nodig om af te ronden, en of de vorm gesloten is. Bij `exact` rondt het laatste punt zelf af. */
 const RULES: Record<ToolKind, { min: number; closed?: boolean; exact?: boolean }> = {
   polygon: { min: 3, closed: true }, rectangle: { min: 3, exact: true }, distance: { min: 2 }, area: { min: 3, closed: true }, note: { min: 1, exact: true },
-  'zone-point': { min: 1, exact: true }, 'zone-line': { min: 2 }, 'zone-area': { min: 3, closed: true }, 'zone-feature': { min: 1, exact: true },
+  'zone-point': { min: 1, exact: true }, 'zone-line': { min: 2 }, 'zone-area': { min: 3, closed: true }, 'zone-feature': { min: 1, exact: true }, copy: { min: 1, exact: true },
 };
 const INK = '#f2b84b', MEASURE = '#1f9e8f';
 const ZONE_COLORS = ['#7b5cd6', '#d1495b', '#1b8a5a', '#c9731b', '#2f78c4'];
@@ -79,6 +79,7 @@ export class Design {
     // Links en rechts moeten verschillen: bij een botsing wisselen ze van plaats.
     if (this.comparing && id === this.data.other) this.data.other = this.data.active;
     this.data.active = id;
+    if (this.tool?.source) this.cancel();
     this.select(null); this.app.activate(null); this.changed('built');
   }
   setOther(id: string): void { if (id === this.data.active) this.data.active = this.data.other; this.data.other = id; this.select(null); this.app.activate(null); this.changed('built'); }
@@ -115,16 +116,23 @@ export class Design {
     v.volumes.push(q);
     this.changed('built'); this.select(q);
   }
-  copyVolume(q: Volume): void {
-    const v = this.owner(q);
-    if (!v) return;
-    const [x] = centroid(this.ring(q)), shift = boundingRectangle(this.ring(q)).width + 4, dx = x + shift > this.app.frame.half * 0.95 ? -shift : shift;
-    const c: Volume = { ...structuredClone(q), id: uid('b'), name: `${q.name} kopie`, ring: this.ring(q).map(([a, b]) => this.app.frame.toLonLat(a + dx, b)) };
-    if (!this.inside(c)) c.ring = structuredClone(q.ring);
-    v.volumes.push(c);
-    this.changed('built'); this.select(c);
+  /** Kiest een volume om te kopiëren; elke klik daarna zet een kopie in dezelfde variant. */
+  startCopy(q: Volume): void {
+    if (this.tool?.source === q) { this.cancel(); return; }
+    this.cancel(); this.start('copy', q);
   }
-  removeVolume(q: Volume): void { const v = this.owner(q); if (v) v.volumes = v.volumes.filter((x) => x !== q); if (this.selected === q) this.select(null); this.changed('built'); }
+  /** Grondvlak van de kopie, met het midden op de aangewezen plek. */
+  private copyRing(q: Volume, at: { x: number; z: number }): Ring { const r = this.ring(q), [cx, cz] = centroid(r); return r.map(([x, z]) => [x - cx + at.x, z - cz + at.z]); }
+  private placeCopy(q: Volume, at: Spot): void {
+    const v = this.owner(q), h = this.app.frame.half, r = this.copyRing(q, at);
+    if (!v) { this.cancel(); return; }
+    if (r.some(([x, z]) => Math.abs(x) > h || Math.abs(z) > h)) { this.app.notify('De kopie valt deels buiten het gebied. Kies een plek verder van de rand.', 'error'); return; }
+    const stem = q.name.replace(/ kopie( \d+)?$/, ''), used = new Set(v.volumes.map((x) => x.name));
+    let name = `${stem} kopie`; for (let i = 2; used.has(name); i++) name = `${stem} kopie ${i}`;
+    v.volumes.push({ ...structuredClone(q), id: uid('b'), name, ring: r.map(([x, z]) => this.app.frame.toLonLat(x, z)) });
+    this.changed('built');
+  }
+  removeVolume(q: Volume): void { const v = this.owner(q); if (v) v.volumes = v.volumes.filter((x) => x !== q); if (this.selected === q) this.select(null); if (this.tool?.source === q) this.cancel(); this.changed('built'); }
   update(q: Volume, patch: Partial<Volume>): void { Object.assign(q, patch); this.changed('built'); }
 
   select(q: Volume | null): void {
@@ -187,11 +195,11 @@ export class Design {
 
   // Tekenen -----------------------------------------------------------------
 
-  start(kind: ToolKind): void {
-    if (this.tool?.kind === kind) { this.cancel(); return; }
+  start(kind: ToolKind, source?: Volume): void {
+    if (this.tool?.kind === kind && !source) { this.cancel(); return; }
     if (this.app.screening.picking) this.app.screening.setPicking(false);
     this.select(null); this.app.activate(null);
-    this.tool = { kind, points: [], hover: null };
+    this.tool = { kind, points: [], hover: null, source };
     this.app.mode = 'tool';
     this.drawDraft(); this.app.refresh();
   }
@@ -227,6 +235,8 @@ export class Design {
       const fail = r.some(([x, z]) => Math.abs(x) > h || Math.abs(z) > h) ? 'De vorm valt deels buiten het gebied.' : selfIntersects(r) ? 'De omtrek kruist zichzelf. Neem een stap terug en teken opnieuw.' : Math.abs(signedArea(r)) < 1 ? 'Het vlak is kleiner dan 1 m².' : '';
       if (fail) { if (t.kind === 'rectangle') t.points.pop(); this.app.notify(fail, 'error'); this.drawDraft(); this.app.refresh(); return; }
     }
+    // Kopiëren gaat door tot de gebruiker stopt, zodat een reeks gebouwen vlot geplaatst is.
+    if (t.kind === 'copy') { const [at] = t.points; t.points = []; this.placeCopy(t.source!, at); return; }
     const lonLat = r.map(([x, z]): LonLat => this.app.frame.toLonLat(x, z));
     this.cancel();
     if (t.kind === 'polygon' || t.kind === 'rectangle') { this.addVolume(r); return; }
@@ -252,9 +262,16 @@ export class Design {
     return [`zijde ${dec(Math.hypot(last[0] - before[0], last[1] - before[1]))} m`, r.length > 2 && (RULES[t.kind].closed ? `oppervlakte ${dec(Math.abs(signedArea(r)))} m²` : `samen ${dec(l)} m`)].filter(Boolean).join(' · ');
   }
   private lifted(p: Spot): P3 { return [p.x, this.app.groundY(p.x, p.z) + p.up + this.app.builtLift + 0.05, p.z]; }
+  /** Draadmodel van de kopie onder de muis: grondvlak, dakrand en ribben. */
+  private ghost(q: Volume, at: Spot): Path[] {
+    const r = this.copyRing(q, at), h = this.app.frame.half, y = this.ground(r) + this.app.builtLift, color = r.some(([x, z]) => Math.abs(x) > h || Math.abs(z) > h) ? '#e5484d' : INK;
+    const level = (up: number): Path => ({ points: [...r, r[0]].map(([x, z]): P3 => [x, y + up, z]), color });
+    return [level(q.base + 0.1), level(eaves(q)), ...r.map(([x, z]): Path => ({ points: [[x, y + q.base, z], [x, y + eaves(q), z]], color }))];
+  }
   private drawDraft(): void {
     const t = this.tool;
     if (!t) { this.draft.set([], []); this.app.viewer.invalidate(); return; }
+    if (t.source) { this.draft.set(t.hover ? this.ghost(t.source, t.hover) : [], []); this.app.viewer.invalidate(); return; }
     const live = [...t.points, ...(t.hover ? [t.hover] : [])];
     let pts = live;
     if (t.kind === 'rectangle' && live.length === 3) pts = this.shape(t, true).map(([x, z]) => ({ x, z, up: 0 }));
@@ -429,6 +446,9 @@ export class Design {
     const move = ([x, y, z]: P3): P3 => { if (save) { const [lon, lat] = frame.toLonLat(x, z); return [lon, y + hf.min, lat]; } const [a, b] = frame.toScene(x, z); return [a, y - hf.min, b]; };
     return { ...p, position: move(p.position), target: move(p.target) };
   }
+  framing(): ViewPoint['pose'] { return this.pose(this.app.viewer.framing, true); }
+  /** Zet de camera op een bewaarde stand, zonder vlucht. */
+  land(p: ViewPoint['pose']): void { this.app.viewer.fly(this.pose(p, false), this.app.settings.size, 0); }
   addView(): ViewPoint {
     const { settings: s, viewer, section } = this.app;
     const v: ViewPoint = { id: uid('s'), name: `Standpunt ${this.data.views.length + 1}`, pose: this.pose(viewer.pose, true), date: s.date, time: s.time, section, variant: this.data.active, compare: this.comparing ? this.data.other : null, split: s.era.split };
@@ -468,6 +488,7 @@ export class Design {
   /** De zonurenkaart hangt af van de volumes; ze wordt pas herrekend als het even stil is. */
   private sun(): void { if (this.app.settings.analysis !== 'sun') return; clearTimeout(this.sunTimer); this.sunTimer = window.setTimeout(() => void this.app.updateAnalysis(), 900); }
   store(): void {
+    if (this.app.guest) return;
     if (storeDesign(this.data)) { this.warned = false; return; }
     if (!this.warned) { this.warned = true; this.app.notify('Het ontwerp past niet in de opslag van deze browser. Bewaar het project als bestand, anders gaat het verloren bij het sluiten.', 'error'); }
   }

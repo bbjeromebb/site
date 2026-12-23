@@ -14,6 +14,7 @@ const HINTS: Record<ToolKind, string> = {
   polygon: 'Klik de hoekpunten van het grondvlak aan. Klik op het eerste punt om te sluiten.', rectangle: 'Klik twee punten voor een gevel en een derde punt voor de diepte.',
   distance: 'Klik de punten van de lijn aan. Klik nogmaals op het laatste punt om te stoppen.', area: 'Klik de hoekpunten van het vlak aan. Klik op het eerste punt om te sluiten.', note: 'Klik op de plek van de notitie.',
   'zone-point': 'Klik op het punt waarrond de zone ligt.', 'zone-line': 'Klik de punten van de lijn aan. Klik nogmaals op het laatste punt om te stoppen.', 'zone-area': 'Klik de hoekpunten van het vlak aan. Klik op het eerste punt om te sluiten.', 'zone-feature': 'Klik op een gebouw of op een object uit een zichtbare vectorlaag.',
+  copy: 'Klik waar de kopie moet komen. Klik opnieuw voor nog een kopie.',
 };
 
 /** Vraagt tekst in een dialoog; null als de gebruiker sluit zonder te bewaren. */
@@ -46,7 +47,7 @@ export function volumesPanel(app: App): Part[] {
     variants.length > 0 && select('Toestand in het model', d.data.active, [['', 'Bestaande toestand'], ...options], (id) => d.setActive(id)),
     h('div', { class: 'buttons' }, tool(app, 'rectangle', 'Rechthoek tekenen'), tool(app, 'polygon', 'Vrije vorm tekenen')),
     Boolean(v?.volumes.length) && h('ul', { class: 'list' }, v!.volumes.map((q) => h('li', { class: d.selected === q ? 'active' : '' },
-      h('button', { class: 'link', disabled: !d.inside(q), onclick: () => d.select(q) }, q.name, h('small', {}, d.inside(q) ? Design.describe(q) : elsewhere)), icon('✕', `${q.name} verwijderen`, () => d.removeVolume(q))))),
+      h('button', { class: 'link', disabled: !d.inside(q), onclick: () => d.select(q) }, q.name, h('small', {}, d.inside(q) ? Design.describe(q) : elsewhere)), h('button', { class: 'icon', title: 'Kopiëren en plaatsen', 'aria-label': `${q.name} kopiëren`, 'aria-pressed': String(d.tool?.source === q), disabled: !d.inside(q), onclick: () => d.startCopy(q) }, '⧉'), icon('✕', `${q.name} verwijderen`, () => d.removeVolume(q))))),
     Boolean(total?.a) && h('p', { class: 'muted' }, `Samen ${nl(total!.a)} m² grondvlak en ${nl(total!.b)} m² vloer. Bruto, zonder zolder of kelder.`),
     Boolean(v?.removed.length) && button(`${v!.removed.length} gesloopte ${v!.removed.length === 1 ? 'gebouw' : 'gebouwen'} terugzetten`, () => d.restoreBuildings(), 'quiet'),
     h('div', { class: 'buttons' }, button('Nieuwe variant', () => d.addVariant()), v ? button('Variant kopiëren', () => d.addVariant(v)) : ''),
@@ -71,7 +72,7 @@ export function volumePanel(app: App): Node[] {
     q.roof !== 'flat' && numberField('Dakhoogte, m', q.roofHeight, 0.5, (v) => set({ roofHeight: size(v, 0.5, 40) }), 0.5),
     (q.roof === 'gable' || q.roof === 'shed') && button('Dak een kwartslag draaien', () => set({ turn: (q.turn + 1) % 4 })),
     numberField('Vrije hoogte eronder, m', q.base, 0.5, (v) => set({ base: size(v, 0, 60) }), 0),
-    h('div', { class: 'buttons' }, button('Verschuiven', () => app.setGizmo('translate')), button('Draaien', () => app.setGizmo('rotate')), button('Kopiëren', () => d.copyVolume(q))),
+    h('div', { class: 'buttons' }, button('Verschuiven', () => app.setGizmo('translate')), button('Draaien', () => app.setGizmo('rotate')), button('Kopiëren en plaatsen', () => d.startCopy(q))),
     toggle('Vervang bestaande gebouwen', q.replace, (v) => set({ replace: v }), 'Verbergt wat onder het volume staat'),
     colour('Kleur', q.color, (v) => set({ color: v })),
     textField('Naam', q.name, (v) => set({ name: v })),
@@ -167,8 +168,8 @@ export function present(app: App): void {
 
 /** Balk boven het model met uitleg, tussenmaten en knoppen tijdens het tekenen. */
 export function drawBar(app: App): { el: HTMLElement; update: () => void } {
-  const d = app.design, text = h('span'), live = h('output'), done = button('Klaar', () => void d.finish(), 'primary'), back = button('Stap terug', () => d.undo());
-  const el = h('div', { class: 'hint', hidden: true }, h('div', { class: 'grow' }, text, live), h('div', { class: 'buttons' }, done, back, button('Annuleren', () => d.cancel(), 'quiet')));
+  const d = app.design, text = h('span'), live = h('output'), done = button('Klaar', () => void d.finish(), 'primary'), back = button('Stap terug', () => d.undo()), quit = button('Annuleren', () => d.cancel(), 'quiet');
+  const el = h('div', { class: 'hint', hidden: true }, h('div', { class: 'grow' }, text, live), h('div', { class: 'buttons' }, done, back, quit));
   // Klikken op de balk mag geen punt in het model zetten.
   el.addEventListener('pointerdown', (e) => e.stopPropagation());
   d.onDraft = () => { live.textContent = d.draftText; };
@@ -176,7 +177,7 @@ export function drawBar(app: App): { el: HTMLElement; update: () => void } {
     const t = d.tool;
     el.hidden = !t;
     if (!t) return;
-    text.textContent = HINTS[t.kind]; live.textContent = d.draftText;
-    done.hidden = !d.canFinish; back.hidden = !t.points.length;
+    text.textContent = t.source ? `${t.source.name}. ${HINTS[t.kind]}` : HINTS[t.kind]; live.textContent = d.draftText;
+    done.hidden = !d.canFinish; back.hidden = !t.points.length; quit.textContent = t.source ? 'Stoppen' : 'Annuleren';
   } };
 }

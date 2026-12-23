@@ -1,19 +1,22 @@
 import type { App } from '../app';
-import { message } from '../app';
+import { message, type LayerState } from '../app';
 import { download, toDxf, toGlb, toObj, toStl } from '../export/export';
 import { laserSvg, slicePlates } from '../export/laser';
+import { exportable, fileName, isImage, layersDxf, layersPdf, type Paper } from '../export/layers';
 import { toGeoJson, toGeoTiff, toSvg } from '../export/drawing';
-import { dialog, h, nl, select, toast } from './dom';
+import { dialog, h, nl, select, toast, toggle } from './dom';
 
-export function openDownload(app: App): void {
+/** Met een kaartlaag erbij springt het venster naar de lagen. */
+export function openDownload(app: App, focus?: LayerState): void {
   const file = `terreinmodel-${app.frame.lat.toFixed(4)}-${app.frame.lon.toFixed(4)}`;
-  const state = { ratio: '1000', thickness: '3', crs: 'EPSG:31370' };
+  const state = { ratio: '1000', thickness: '3', crs: 'EPSG:31370', paper: 'A4' as Paper, context: false };
   const status = h('p', { class: 'muted', role: 'status' });
-  const run = (label: string, make: () => Promise<Blob> | Blob, ext: string) => async (e: Event) => {
+  type Made = Blob | { blob: Blob; ext: string };
+  const run = (label: string, make: () => Promise<Made> | Made, ext: string, name = file) => async (e: Event) => {
     const button = e.currentTarget as HTMLButtonElement;
     button.disabled = true; status.className = 'muted'; status.textContent = `${label} wordt gemaakt…`;
     await new Promise((r) => setTimeout(r, 30));
-    try { const blob = await make(); download(blob, `${file}.${ext}`); status.textContent = `${label} gedownload (${nl(blob.size / 1e6, 1)} MB).`; } catch (err) { status.className = 'error'; status.textContent = message(err); }
+    try { const made = await make(), { blob, ext: kind } = made instanceof Blob ? { blob: made, ext } : made; download(blob, `${name}.${kind}`); status.textContent = `${label} gedownload (${nl(blob.size / 1e6, 1)} MB).`; } catch (err) { status.className = 'error'; status.textContent = message(err); }
     button.disabled = false;
   };
   /** Export gebeurt altijd vanuit het gesloten model, niet vanuit losse platen. */
@@ -34,6 +37,19 @@ export function openDownload(app: App): void {
     note.textContent = `Model van ${nl(mm / 10, 1)} bij ${nl(mm / 10, 1)} cm. Laserplaten: stap van ${nl(step, 2)} m, ${Math.max(1, Math.ceil((app.hf.max - app.hf.min) / step))} platen.`;
   };
   updateNote();
+  const layers = exportable(app), missing = app.layers.length - layers.length;
+  const both = (list: LayerState[], label: string, name: string, small = false) => [
+    h('button', { 'aria-label': small ? `${label} als DXF` : null, onclick: run(`${label}, DXF`, () => layersDxf(app, list, state.crs), 'dxf', name) }, 'DXF'),
+    h('button', { 'aria-label': small ? `${label} als pdf` : null, onclick: run(`${label}, pdf`, () => layersPdf(app, list, state), 'pdf', name) }, 'PDF')];
+  const layerPart = h('section', { class: 'perlayer', tabindex: -1 }, h('h3', {}, 'Kaartlagen apart'),
+    ...(layers.length ? [
+      h('ul', { class: 'candidates' }, layers.map((l) => h('li', { class: l === focus ? 'active' : '' }, h('div', {}, h('strong', {}, l.config.title), h('small', {}, isImage(l) ? 'Kaartbeeld' : `Lijnen en vlakken, ${l.features!.length} objecten`)), h('div', { class: 'buttons' }, both([l], l.config.title, fileName(l.config.title), true))))),
+      layers.length > 1 ? h('div', { class: 'row' }, h('span', {}, `Alle ${layers.length} lagen: DXF per laag in een zip, pdf met een blad per laag`), h('div', { class: 'buttons' }, both(layers, 'Alle lagen', `${file}-lagen`, true))) : '',
+      h('div', { class: 'grid3' }, select('Papier pdf', state.paper, [['A4', 'A4'], ['A3', 'A3']], (v) => { state.paper = v as Paper; })),
+      toggle('Gebouwen en wegen als ondergrond in de pdf', state.context, (v) => { state.context = v; }),
+      h('p', { class: 'muted' }, 'Een kaartbeeld (WMS, WMTS, XYZ) bevat geen lijnen. De DXF verwijst dan naar het beeld ernaast in de zip: pak beide uit in dezelfde map. Voor echte lijnen voeg je dezelfde dataset toe als WFS of OGC API.'),
+    ] : [h('p', { class: 'muted' }, 'Voeg onder Context een dienst of kaartbestand toe. Elke laag is hier dan apart te downloaden als DXF of pdf.')]),
+    missing > 0 ? h('p', { class: 'muted' }, `${missing === 1 ? 'Eén laag is' : `${missing} lagen zijn`} nog niet geladen en ${missing === 1 ? 'staat' : 'staan'} hier niet bij.`) : '');
   dialog('Downloaden', [
     h('div', { class: 'cards' },
       card('3D-model', 'Terrein met kaartbeeld, gebouwen, bomen, eigen modellen en de volumes van de getoonde variant.',
@@ -51,6 +67,7 @@ export function openDownload(app: App): void {
       select('Schaal maquette', state.ratio, ['250', '500', '1000', '2000', '2500', '5000', '10000'].map((v) => [v, `1:${nl(Number(v))}`]), (v) => { state.ratio = v; updateNote(); }),
       select('Plaatdikte', state.thickness, ['1', '2', '3', '4', '5', '6', '10'].map((v) => [v, `${v} mm`]), (v) => { state.thickness = v; updateNote(); }),
       select('Coördinaten DXF', state.crs, [['EPSG:31370', 'Lambert 72'], ['EPSG:3812', 'Lambert 2008']], (v) => { state.crs = v; })),
-    note, status,
+    note, layerPart, status,
   ], true);
+  if (focus) { layerPart.scrollIntoView({ block: 'start' }); layerPart.focus({ preventScroll: true }); }
 }

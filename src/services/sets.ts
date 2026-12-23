@@ -15,10 +15,10 @@ export const layerKey = (c: Pick<LayerConfig, 'kind' | 'url' | 'name'>): string 
 // Een link komt van iemand anders: enkel bekende velden met een geldige waarde blijven over.
 
 type Raw = Record<string, unknown>;
-const record = (v: unknown): Raw => (v && typeof v === 'object' ? (v as Raw) : {});
-const str = (v: unknown, max = 300): string | undefined => (typeof v === 'string' && v ? v.slice(0, max) : undefined);
-const num = (v: unknown, min: number, max: number, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback);
-const web = (v: unknown): string | undefined => { const s = str(v, 2000); return s && /^https?:\/\//i.test(s) && URL.canParse(s.replace(/[{}]/g, '')) ? s : undefined; };
+export const record = (v: unknown): Raw => (v && typeof v === 'object' ? (v as Raw) : {});
+export const str = (v: unknown, max = 300): string | undefined => (typeof v === 'string' && v ? v.slice(0, max) : undefined);
+export const num = (v: unknown, min: number, max: number, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fallback);
+export const web = (v: unknown): string | undefined => { const s = str(v, 2000); return s && /^https?:\/\//i.test(s) && URL.canParse(s.replace(/[{}]/g, '')) ? s : undefined; };
 
 function readWmts(v: unknown): WmtsConfig | undefined {
   const w = record(v), crs = str(w.crs), matrixSet = str(w.matrixSet);
@@ -111,16 +111,26 @@ async function collect(reader: ReadableStreamDefaultReader<Uint8Array>, max: num
   return out;
 }
 
+/** Perst gegevens samen tot tekens die in een adres mogen staan. */
+export async function pack(data: unknown, replacer?: (key: string, value: unknown) => unknown): Promise<string> {
+  const bytes = await collect(through(new TextEncoder().encode(JSON.stringify(data, replacer)), new CompressionStream('deflate-raw')), MAX_JSON);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  const code = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  if (code.length > MAX_LINK) throw new Error('Dit is te groot voor een link. Bewaar het project als bestand.');
+  return code;
+}
+export async function unpack(code: string): Promise<unknown> {
+  if (code.length > MAX_LINK) throw new Error('De link bevat te veel gegevens.');
+  const bytes = Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  return JSON.parse(new TextDecoder().decode(await collect(through(bytes, new DecompressionStream('deflate-raw')), MAX_JSON)));
+}
+
 /** De set zit volledig in het deel na #, dat de browser niet naar de server stuurt. */
 export async function setLink(page: string, set: LayerSet, area?: Area): Promise<string> {
   const clean = readSet(set);
   if (!clean) throw new Error('Er zijn geen lagen om te delen.');
-  const bytes = await collect(through(new TextEncoder().encode(JSON.stringify(clean)), new CompressionStream('deflate-raw')), MAX_JSON);
-  let binary = '';
-  for (const b of bytes) binary += String.fromCharCode(b);
-  const code = btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-  if (code.length > MAX_LINK) throw new Error('Deze set is te groot voor een link. Bewaar het project als bestand.');
-  return `${page.split('#')[0]}#${area ? `${area.lat.toFixed(5)},${area.lon.toFixed(5)},${Math.round(area.size)}&` : ''}lagen=${code}`;
+  return `${page.split('#')[0]}#${area ? `${area.lat.toFixed(5)},${area.lon.toFixed(5)},${Math.round(area.size)}&` : ''}lagen=${await pack(clean)}`;
 }
 
 /** Het gebied vooraan in het adres, met of zonder laagset erachter. */
@@ -134,10 +144,7 @@ export async function readLink(hash: string): Promise<LayerSet> {
   const broken = new Error('De link met kaartlagen is onvolledig of beschadigd. Vraag de volledige link opnieuw.');
   if (!code || code.length > MAX_LINK) throw broken;
   let set: LayerSet | null;
-  try {
-    const bytes = Uint8Array.from(atob(code.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
-    set = readSet(JSON.parse(new TextDecoder().decode(await collect(through(bytes, new DecompressionStream('deflate-raw')), MAX_JSON))));
-  } catch { throw broken; }
+  try { set = readSet(await unpack(code)); } catch { throw broken; }
   if (!set) throw new Error('De link bevat geen bruikbare kaartlagen.');
   return set;
 }

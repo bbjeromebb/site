@@ -10,7 +10,7 @@ export type ViewKind = 'persp' | 'axo' | 'plan' | 'section';
 
 type Triple = [number, number, number];
 /** Stand van de camera in de scène. */
-export interface Pose { kind: ViewKind; position: Triple; target: Triple; zoom: number; span: number }
+export interface Pose { kind: ViewKind; position: Triple; target: Triple; zoom: number; span: number; /** Beeldverhouwing waarvoor de stand gekozen is; op een ander scherm blijft dat hele beeld zichtbaar. */ aspect?: number }
 
 export class Viewer {
   readonly scene = new Scene();
@@ -30,6 +30,7 @@ export class Viewer {
   onMove: ((e: PointerEvent) => void) | null = null;
   private flight: { from: Pose; to: Pose; t: number; seconds: number } | null = null;
   private span = 1000;
+  private framed: number | null = null;
   readonly renderer: WebGLRenderer;
   readonly controls: MapControls;
   readonly gizmo: TransformControls;
@@ -99,7 +100,7 @@ export class Viewer {
     const h = Math.max(1, this.renderer.getSize(new Vector2()).y);
     if (this.camera === this.ortho) return (this.ortho.top - this.ortho.bottom) / this.ortho.zoom / h;
     const depth = p.clone().sub(this.camera.position).dot(this.camera.getWorldDirection(new Vector3()));
-    return (2 * Math.max(0.1, depth) * Math.tan((this.persp.fov * Math.PI) / 360)) / h;
+    return (2 * Math.max(0.1, depth) * Math.tan((this.persp.fov * Math.PI) / 360)) / this.persp.zoom / h;
   }
 
   /** Plaats op het scherm in pixels, vanaf linksboven. */
@@ -110,6 +111,8 @@ export class Viewer {
   }
 
   get pose(): Pose { return { kind: this.kind, position: this.camera.position.toArray(), target: this.controls.target.toArray(), zoom: this.ortho.zoom, span: this.span }; }
+  /** Stand met de beeldverhouwing erbij, om elders hetzelfde beeld te tonen. */
+  get framing(): Pose { return { ...this.pose, aspect: +Math.max(this.framed ?? 0, this.persp.aspect).toFixed(4) }; }
   /** Gaat naar een stand, met een vlucht als het soort zicht gelijk blijft. */
   fly(to: Pose, area: number, seconds: number): void {
     const from = this.pose;
@@ -120,7 +123,7 @@ export class Viewer {
   get flying(): boolean { return this.flight !== null; }
   private place(p: Pose): void {
     this.controls.target.fromArray(p.target); this.camera.position.fromArray(p.position);
-    this.span = p.span; this.ortho.zoom = p.zoom;
+    this.span = p.span; this.ortho.zoom = p.zoom; this.framed = p.aspect ?? null;
     this.project(this.persp.aspect);
     this.controls.update(); this.invalidate();
   }
@@ -169,8 +172,10 @@ export class Viewer {
   }
 
   private project(aspect: number): void {
-    this.persp.aspect = aspect; this.persp.updateProjectionMatrix();
-    const h = (this.span / 2) * Math.max(1, 1.15 / aspect);
+    // Een smaller scherm dan dat van de afzender toont boven en onder wat meer, zodat links en rechts niets wegvalt.
+    const own = this.framed ?? aspect, widen = Math.max(1, own / aspect);
+    this.persp.aspect = aspect; this.persp.zoom = 1 / widen; this.persp.updateProjectionMatrix();
+    const h = (this.span / 2) * Math.max(1, 1.15 / own) * widen;
     Object.assign(this.ortho, { left: -h * aspect, right: h * aspect, top: h, bottom: -h });
     this.ortho.updateProjectionMatrix();
   }
@@ -183,7 +188,7 @@ export class Viewer {
   }
 
   view(kind: ViewKind, area: number, height = 0): void {
-    this.kind = kind; this.flight = null;
+    this.kind = kind; this.flight = null; this.framed = null;
     // Hoge modellen (of uiteengetrokken lagen) vragen meer afstand.
     const size = kind === 'plan' ? area : area + Math.max(0, height - area * 0.1) * 0.8;
     this.camera = kind === 'persp' ? this.persp : this.ortho;

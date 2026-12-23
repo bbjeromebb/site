@@ -17,6 +17,8 @@ import { swipe, timeBar, timePanel } from './ui/time';
 import { askText, drawBar, measurePanel, presenting, viewsPanel, volumePanel, volumesPanel, zonesPanel } from './ui/design';
 import { formatArea, studyReport } from './ui/screening';
 import { openSets, openShared } from './ui/sets';
+import { openShare, openSharedView, sharedBar } from './ui/share';
+import { hasView, readViewLink } from './services/share';
 import { hasSet, isFavourite, readArea, readLink, toggleFavourite } from './services/sets';
 import { GROUPS, icon, isNarrow, loadLayout, REPORT_ICON, storeLayout, type Group, type Side } from './ui/layout';
 import { openServices } from './ui/services';
@@ -85,7 +87,7 @@ document.addEventListener('pointerdown', (e) => { if (!search.contains(e.target 
 // Panelen --------------------------------------------------------------------
 
 const layout = loadLayout();
-const arrange = () => { storeLayout(layout); refresh(); };
+const arrange = () => { if (!app.guest) storeLayout(layout); refresh(); };
 /** Klapt het linkerpaneel of het rapport in of uit. Op een smal scherm is er plaats voor een van beide. */
 function fold(which: 'left' | 'right', on: boolean): void {
   layout[which] = on; opened = false;
@@ -129,6 +131,17 @@ function openWcs(): void {
   ]);
 }
 
+/** Waar de omgeving nu vandaan komt en wat er nog onderweg is. */
+function osmStatus(): (Node | false)[] {
+  const { osm, osmState, osmDate } = app, note = (t: string) => h('p', { class: 'muted', role: 'status' }, t);
+  const day = osmDate ? new Date(osmDate).toLocaleDateString('nl-BE') : '', mixed = osm?.source === 'mixed' && 'Je hebt gebouwen uit het GRB aangepast; die blijven staan.';
+  if (osmState === 'loading') return [note(osm?.source === 'grb' ? 'Je ziet nu gebouwen, wegen en water uit het GRB. OpenStreetMap laadt op de achtergrond en voegt bomen en groen toe.' : 'OpenStreetMap laadt…')];
+  if (osmState === 'failed') return [
+    note(osm?.source === 'grb' ? 'OpenStreetMap antwoordde niet; gebouwen, wegen en water komen nu uit het GRB.' : osm ? `OpenStreetMap antwoordde niet; je ziet de gegevens van ${day} uit deze browser.` : 'De publieke servers van OpenStreetMap gaven geen gegevens.'),
+    button('OpenStreetMap opnieuw laden', () => void app.retryOsm())];
+  return osmDate ? [h('p', { class: 'muted' }, `Gegevens van ${day}. `, mixed || '', h('button', { class: 'link inline', onclick: () => void app.retryOsm() }, 'Vernieuwen'))] : [];
+}
+
 const ANALYSES: [AnalysisKind, string][] = [['none', 'Geen'], ['slope', 'Helling'], ['aspect', 'Oriëntatie'], ['curvature', 'Kromming'], ['roughness', 'Ruwheid'], ['position', 'Relatieve ligging'], ['wetness', 'Natheidsindex'], ['ponding', 'Laagtes'], ['sun', 'Zonuren op gekozen datum']];
 
 function layerCard(l: LayerState, i: number): HTMLElement {
@@ -140,6 +153,7 @@ function layerCard(l: LayerState, i: number): HTMLElement {
       h('label', { class: 'name' }, h('input', { type: 'checkbox', checked: c.visible, onchange: (e: Event) => { c.visible = (e.target as HTMLInputElement).checked; app.rebuildExtrusion(l); app.paint(); app.save(); refresh(); } }), h('span', {}, c.title)),
       h('span', { class: 'actions' },
         c.kind !== 'file' && h('button', { class: 'icon', title: 'Mijn lijst', 'aria-label': `${c.title} in mijn lijst`, 'aria-pressed': String(isFavourite(c)), onclick: () => { try { toast(toggleFavourite(c) ? `${c.title} staat in je lijst, onder "Dienst toevoegen".` : `${c.title} uit je lijst gehaald.`); } catch (e) { toast(message(e), 'error'); } refresh(); } }, isFavourite(c) ? '★' : '☆'),
+        h('button', { class: 'icon', title: 'Laag downloaden als DXF of pdf', 'aria-label': `${c.title} opslaan als DXF of pdf`, disabled: l.status !== 'ready', onclick: () => openDownload(app, l) }, '⤓'),
         h('button', { class: 'icon', title: 'Hoger', 'aria-label': `${c.title} hoger leggen`, disabled: i === app.layers.length - 1, onclick: () => app.moveLayer(l, 1) }, '↑'),
         h('button', { class: 'icon', title: 'Lager', 'aria-label': `${c.title} lager leggen`, disabled: i === 0, onclick: () => app.moveLayer(l, -1) }, '↓'),
         h('button', { class: 'icon', title: 'Verwijderen', 'aria-label': `${c.title} verwijderen`, onclick: () => app.removeLayer(l) }, '✕'))),
@@ -190,8 +204,7 @@ function contextPanel(): Node[] {
       select('Interval', String(s().interval), [['0', `Automatisch (${nl(app.interval, app.interval < 1 ? 2 : 0)} m)`], ...['0.25', '0.5', '1', '2', '5', '10', '20', '50'].map((v): [string, string] => [v, `${v.replace('.', ',')} m`])], (v) => { s().interval = Number(v); app.updateContours(); refresh(); }),
       toggle('Sokkel', s().block, (v) => { s().block = v; app.paint(); app.save(); })),
     section('Omgeving uit OpenStreetMap', false,
-      app.osmFailed && app.ready && h('p', { class: 'muted' }, app.osm?.source === 'grb' ? 'OpenStreetMap antwoordde niet; gebouwen, wegen en water komen nu uit het GRB.' : 'De publieke servers van OpenStreetMap gaven geen gegevens.'),
-      app.osmFailed && app.ready && button('OpenStreetMap opnieuw laden', () => void app.retryOsm()),
+      ...osmStatus(),
       toggle('Gebouwen', s().buildings, (v) => { s().buildings = v; app.rebuildBuildings(); app.save(); }),
       toggle('Bomen', s().trees, (v) => { s().trees = v; app.rebuildBuildings(); app.save(); }, 'In bossen willekeurig geplaatst'),
       toggle('Wegen, water en groen', s().osm, (v) => { s().osm = v; app.paint(); app.save(); }),
@@ -365,7 +378,7 @@ function railContent(): Node[] {
     ...(app.viewer.kind === 'section' ? [h('label', { class: 'cut' }, h('span', {}, 'Z ↔ N'), h('input', { type: 'range', min: -98, max: 98, step: 1, value: -app.section, 'aria-label': 'Plaats van de snede', oninput: (e: Event) => { app.section = -Number((e.target as HTMLInputElement).value); app.updateSection(); } }))] : [])];
 }
 
-const divider = swipe(app), hint = drawBar(app);
+const divider = swipe(app), hint = drawBar(app), guest = sharedBar(app);
 app.design.ask = askText;
 
 /** Vervangt inhoud zonder de scrollstand of de focus te verliezen. */
@@ -387,7 +400,7 @@ function render(): void {
   if (!top.childElementCount || top.dataset.phase !== phase) {
     top.dataset.phase = phase;
     top.replaceChildren(h('strong', { class: 'brand' }, 'Terreinmodel'), ...(model
-      ? [h('span', { class: 'grow' }), button('Nieuw gebied', () => setPhase('map')), button('Importeren', () => modelInput.click()), button('Project bewaren', async () => { try { download(await app.projectBlob(), 'terreinmodel-project.json'); } catch (e) { toast(message(e), 'error'); } }), button('Downloaden', () => { if (app.ready) openDownload(app); }, 'primary')]
+      ? [h('span', { class: 'grow' }), button('Nieuw gebied', () => setPhase('map')), button('Importeren', () => modelInput.click(), 'wide'), button('Project bewaren', async () => { try { download(await app.projectBlob(), 'terreinmodel-project.json'); } catch (e) { toast(message(e), 'error'); } }), button('Delen', () => { if (app.ready) openShare(app); }), button('Downloaden', () => { if (app.ready) openDownload(app); }, 'primary')]
       : [search, h('span', { class: 'grow' }), button('Project openen', () => projectInput.click())]));
   }
   if (model) followSelection();
@@ -402,13 +415,16 @@ function render(): void {
     document.body.classList.toggle('travel', era);
     if (era) swap(timeline, timeBar(app));
     document.body.style.setProperty('--timeline', `${era ? timeline.offsetHeight : 0}px`);
-    divider.update(); hint.update();
+    divider.update(); hint.update(); guest.update();
     const lines = legendContent();
     legendEl.hidden = !lines.length;
     if (lines.length) swap(legendEl, lines);
     credits.textContent = app.attributions.join(' · ');
   }
-  busy.hidden = !app.busy; busy.textContent = 'Gegevens laden…';
+  // Pas zonder enige bebouwing is wachten op OpenStreetMap het melden waard; in Vlaanderen staat het GRB er al.
+  const waiting = app.osmState === 'loading' && !app.osm;
+  busy.hidden = !app.busy && !waiting; busy.textContent = app.busy ? 'Gegevens laden…' : 'Gebouwen en wegen laden…';
+  document.body.dataset.osm = app.osmState;
   sceneEl.classList.toggle('placing', app.mode !== 'select');
 }
 
@@ -445,6 +461,12 @@ addEventListener('keydown', (e) => {
 // Een gedeelde laagset staat achter # in het adres.
 async function readShared(): Promise<void> {
   const { hash } = location;
+  if (hasView(hash)) {
+    // Het adres blijft staan, zodat vernieuwen hetzelfde beeld toont. De panelen gaan dicht: het beeld komt eerst.
+    try { const view = await readViewLink(hash); openSharedView(app, view, () => { layout.left = layout.right = false; guest.name(view.title); setPhase('model'); }); }
+    catch (e) { history.replaceState(null, '', location.pathname + location.search); toast(message(e), 'error'); }
+    return;
+  }
   if (!hasSet(hash)) return;
   const area = readArea(hash);
   history.replaceState(null, '', area ? hash.split('&')[0] : location.pathname + location.search);
@@ -452,7 +474,7 @@ async function readShared(): Promise<void> {
 }
 addEventListener('hashchange', () => void readShared());
 
-sceneEl.append(divider.el, hint.el);
+sceneEl.append(divider.el, hint.el, guest.el);
 render();
 fitBox();
 void readShared();

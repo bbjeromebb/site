@@ -21,7 +21,7 @@ npm run dev
 | Hoogte | Digitaal Hoogtemodel Vlaanderen II via WCS, wereldwijde terugval (Terrain Tiles), eigen WCS of GeoTIFF |
 | Gebouwhoogte | In Vlaanderen gemeten uit lidar (oppervlaktemodel min terreinmodel, 90e percentiel), elders uit OpenStreetMap |
 | Eigen gebouwen | IFC, GLB/glTF, OBJ + MTL, DAE, FBX, STL, PLY, 3DS, 3MF, CityJSON, CityGML |
-| Bouwvolumes | Grondvlak tekenen op het terrein, met bouwlagen, plat dak, zadeldak, schilddak of lessenaarsdak. Verschuiven, draaien en kopiëren |
+| Bouwvolumes | Grondvlak tekenen op het terrein, met bouwlagen, plat dak, zadeldak, schilddak of lessenaarsdak. Verschuiven, draaien, en kopiëren met een klik op de nieuwe plek |
 | Varianten | Bestaande toestand en eigen varianten naast elkaar met een schuiflijn. Bestaande gebouwen slopen per variant |
 | Afstandszones | Zone rond een punt, object, lijn, vlak of volledige laag, met telling van gebouwen en objecten |
 | Meten en notities | Afstand, hoogteverschil, oppervlakte en tekst in het model |
@@ -36,6 +36,8 @@ npm run dev
 | Analyse | Helling, oriëntatie, kromming, ruwheid, relatieve ligging, natheidsindex, laagtes, afstroming, afstroomgebied, waterpeil, zonuren |
 | Zichten | Perspectief, axonometrie, plan, snede, lagen uiteen |
 | Export | GLB, OBJ, STL, DXF, SVG, GeoTIFF, GeoJSON, PNG, laser-SVG |
+| Export per kaartlaag | Elke toegevoegde laag apart naar DXF (Lambert 72) of pdf (A4 of A3 op schaal, met schaalbalk, bron en legende) |
+| Beeld delen | Link die camera, lagen, stijl, zon, analyse, variant en metingen overneemt, zonder server |
 
 ## Indeling van het scherm
 
@@ -59,7 +61,7 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 - `.skp`, `.dwg` en `.rvt` zijn niet leesbaar in een browser. Exporteer naar GLB, IFC, DAE of OBJ.
 - Buiten Vlaanderen zijn gebouwhoogtes uit OpenStreetMap vaak geschat; de app vermeldt het aandeel. Gebouwen van na de lidarvlucht van DHMV II krijgen in Vlaanderen ook een geschatte hoogte.
 - Waterpeil en afstroming zijn vereenvoudigd: duikers, riolering en dijken zijn niet meegerekend.
-- Antwoordt OpenStreetMap (Overpass) niet, dan toont de app in Vlaanderen gebouwen, wegbaan en water uit het GRB. Bomen en groen ontbreken dan. De publieke servers van OpenStreetMap, Nominatim en Overpass zijn bedoeld voor beperkt gebruik. Voorzie eigen diensten bij veel bezoekers.
+- In Vlaanderen toont de app eerst gebouwen, wegbaan en water uit het GRB en haalt ze OpenStreetMap (Overpass) op de achtergrond op. Lukt dat niet, dan blijft het GRB staan en ontbreken bomen en groen. De app probeert het nog twee keer en bewaart geslaagde gebieden dertig dagen in de browser. De publieke servers van OpenStreetMap, Nominatim en Overpass zijn bedoeld voor beperkt gebruik. Voorzie eigen diensten bij veel bezoekers.
 
 ## Ruimtelijke doorlichting
 
@@ -87,6 +89,21 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 - Afstandszones zijn gemeten in vogelvlucht. Een gebouw telt mee zodra een deel ervan in de zone ligt. Wat buiten het model valt, is niet geteld.
 - Een zone rond een laag neemt de objecten van dat moment over en volgt latere wijzigingen in de laag niet.
 - Meten gebeurt in een lokale projectie rond het midden van het gebied, met een afwijking onder 0,1% tegenover Lambert 72.
+
+## Kaartlagen exporteren
+
+- Een vectorlaag (WFS, OGC API, ArcGIS, bestand) wordt een DXF met lijnen, vlakken en punten op hoogte 0. Objecten die het gebied raken, blijven volledig.
+- Een kaartbeeld (WMS, WMTS, XYZ) bevat geen lijnen. De export is dan een zip met een DXF, het beeld als PNG en een wereldbestand. Pak alles uit in dezelfde map.
+- De pdf vraagt een legende met enkel de klassen in het gebied (GeoServer, `hideEmptyRules`). Namen of codes staan er zoals de bron ze levert.
+- De DXF's zijn gecontroleerd met ezdxf, niet met AutoCAD zelf.
+
+## Beeld delen
+
+- Alle gegevens staan in de link, achter `#zicht=`. De browser stuurt dat deel niet naar de server. Wie de link heeft, kan alles lezen, en een link is niet in te trekken.
+- Kaartlagen komen bij het openen opnieuw van hun dienst. Wijzigt de dienst, dan wijzigt het beeld mee. Antwoordt OpenStreetMap niet bij de ontvanger, dan ziet die in Vlaanderen het GRB en geen bomen. Voor een vast beeld is er de PNG.
+- Opgeladen 3D-modellen en een eigen GeoTIFF gaan niet mee, een kaartbestand enkel als het klein genoeg is. De app meldt wat ontbreekt; het projectbestand bevat wel alles.
+- Een gedeeld beeld overschrijft het eigen werk van de ontvanger niet, tenzij die op "Overnemen" klikt.
+- Verwijst een link naar een onbekende kaartdienst, dan vraagt de app eerst toestemming.
 
 ## Tijdreis
 

@@ -12,9 +12,12 @@ export interface Building {
 }
 export interface Way { kind: 'road' | 'path' | 'rail' | 'water'; width: number; points: Ring }
 export interface Area { kind: 'water' | 'green' | 'forest' | 'road'; polygons: Ring[][] }
-export interface OsmData { buildings: Building[]; ways: Way[]; areas: Area[]; trees: [number, number][]; /** Herkomst als OpenStreetMap niet antwoordde. */ source?: 'grb' }
+export interface OsmData { buildings: Building[]; ways: Way[]; areas: Area[]; trees: [number, number][]; /** 'grb': alles uit het GRB. 'mixed': gebouwen uit het GRB, de rest uit OpenStreetMap. */ source?: 'grb' | 'mixed' }
 
-const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
+/** Onafhankelijke publieke servers. overpass.kumi.systems wijst naar dezelfde machine als private.coffee en telt dus niet mee. */
+const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];
+/** Zoveel voorsprong krijgt een server voor de volgende ook de vraag krijgt. */
+const HEAD_START = 6000;
 
 interface OsmPoint { lat: number; lon: number }
 interface OsmElement {
@@ -149,26 +152,91 @@ export function readOverpass(text: string, host: string): OsmElement[] {
   return json.elements;
 }
 
-const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
-  const stop = () => { clearTimeout(timer); reject(signal!.reason); };
-  const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, ms);
-  signal?.addEventListener('abort', stop, { once: true });
-});
+/**
+ * Vraagt hetzelfde aan meerdere servers: de volgende start na `delay` ms, of meteen als een vorige faalt.
+ * Het eerste goede antwoord wint en breekt de andere vragen af.
+ */
+export function firstAnswer<T, R>(items: T[], ask: (item: T, signal: AbortSignal) => Promise<R>, delay: number, signal?: AbortSignal): Promise<R> {
+  return new Promise((resolve, reject) => {
+    const abort = new AbortController(), errors: string[] = [];
+    let next = 0, open = 0, timer: ReturnType<typeof setTimeout> | undefined;
+    const end = (finish: () => void) => { clearTimeout(timer); signal?.removeEventListener('abort', cancel); abort.abort(); finish(); };
+    const cancel = () => end(() => reject(signal!.reason));
+    const start = () => {
+      clearTimeout(timer);
+      if (abort.signal.aborted || next >= items.length) return;
+      const item = items[next++]; open++;
+      if (next < items.length) timer = setTimeout(start, delay);
+      ask(item, abort.signal).then((r) => { if (!abort.signal.aborted) end(() => resolve(r)); }, (e) => {
+        if (abort.signal.aborted) return;
+        open--; errors.push(e instanceof Error ? e.message : String(e));
+        if (next < items.length) start(); else if (!open) end(() => reject(new Error([...new Set(errors)].join(' '))));
+      });
+    };
+    if (signal?.aborted) { reject(signal.reason); return; }
+    signal?.addEventListener('abort', cancel, { once: true });
+    start();
+  });
+}
 
-export async function loadOsm(frame: Frame, fallbackHeight: number, signal?: AbortSignal, again = true): Promise<OsmData> {
-  const b = frame.bounds('EPSG:4326');
-  const box = [b.minY, b.minX, b.maxY, b.maxX].map((v) => v.toFixed(6)).join(',');
-  const query = `[out:json][timeout:${frame.half > 1500 ? 60 : 30}][bbox:${box}];(way[building];relation[building];way["building:part"];relation["building:part"];way[highway][area!=yes];way[railway~"^(rail|tram|light_rail)$"];way[waterway];relation[waterway=riverbank];way[natural~"^(water|wood)$"];relation[natural~"^(water|wood)$"];way[landuse~"^(forest|grass|meadow|recreation_ground|village_green|cemetery)$"];relation[landuse=forest];way[leisure~"^(park|garden|pitch)$"];node[natural=tree];);out geom;`;
-  const errors: string[] = [];
-  // Na een volledige ronde nog één poging bij de hoofdserver: overbelasting duurt vaak maar enkele seconden.
-  for (const [i, url] of [...ENDPOINTS, ...(again ? [ENDPOINTS[0]] : [])].entries()) {
-    if (i === ENDPOINTS.length) await pause(5000, signal);
+// Bewaren in de browser ----------------------------------------------------------
+// Een antwoord van OpenStreetMap blijft bruikbaar voor hetzelfde gebied en voor elk gebied dat erin past.
+
+const CACHE = 'terreinmodel.osm.v1', KEEP = 20, FRESH = 30 * 86400_000, MARGIN = 0.0001;
+type Box = { s: number; w: number; n: number; e: number };
+const boxOf = (frame: Frame): Box => { const b = frame.bounds('EPSG:4326'); return { s: b.minY, w: b.minX, n: b.maxY, e: b.maxX }; };
+const keyOf = (b: Box) => `https://osm.terreinmodel.invalid/?${new URLSearchParams(Object.entries(b).map(([k, v]) => [k, v.toFixed(6)]))}`;
+const readKey = (url: string): Box => { const q = new URL(url).searchParams, v = (k: string) => Number(q.get(k)); return { s: v('s'), w: v('w'), n: v('n'), e: v('e') }; };
+/** Past het gebied, op een tiental meter na, in wat bewaard is? */
+export const covers = (big: Box, small: Box): boolean => big.s <= small.s + MARGIN && big.w <= small.w + MARGIN && big.n >= small.n - MARGIN && big.e >= small.e - MARGIN;
+const store = async () => (typeof caches === 'undefined' ? null : caches.open(CACHE).catch(() => null));
+
+export interface Dated { data: OsmData; /** Tijdstip waarop de server de gegevens gaf. */ date: number }
+export async function cachedOsm(frame: Frame, fallbackHeight: number, maxAge = FRESH): Promise<Dated | null> {
+  try {
+    const cache = await store(), wanted = boxOf(frame);
+    if (!cache) return null;
+    let best: { url: string; size: number } | null = null;
+    for (const { url } of await cache.keys()) { const b = readKey(url), size = (b.n - b.s) * (b.e - b.w); if (covers(b, wanted) && (!best || size < best.size)) best = { url, size }; }
+    const res = best && (await cache.match(best.url)), date = Number(res?.headers.get('x-date'));
+    if (!res || !(Date.now() - date < maxAge)) return null;
+    return { data: parseOsm((await res.json()).elements, frame, fallbackHeight), date };
+  } catch { return null; }
+}
+async function keep(frame: Frame, text: string): Promise<void> {
+  try {
+    const cache = await store();
+    if (!cache) return;
+    const key = keyOf(boxOf(frame));
+    await cache.delete(key);
+    await cache.put(key, new Response(text, { headers: { 'content-type': 'application/json', 'x-date': String(Date.now()) } }));
+    const keys = await cache.keys();
+    for (const k of keys.slice(0, Math.max(0, keys.length - KEEP))) await cache.delete(k);
+  } catch { /* opslag vol of geblokkeerd: dan zonder */ }
+}
+
+/** De server die laatst antwoordde, staat de volgende keer vooraan. */
+const LAST = 'terreinmodel.osm.server';
+function servers(): string[] {
+  let last: string | null = null;
+  try { last = localStorage.getItem(LAST); } catch { /* zonder voorkeur */ }
+  return [...ENDPOINTS].sort((a, b) => Number(b === last) - Number(a === last));
+}
+
+export async function loadOsm(frame: Frame, fallbackHeight: number, signal?: AbortSignal): Promise<Dated> {
+  const b = boxOf(frame), large = frame.half > 1500;
+  const box = [b.s, b.w, b.n, b.e].map((v) => v.toFixed(6)).join(',');
+  // Een server laat een vraag vlotter toe als ze weinig tijd en geheugen reserveert.
+  const query = `[out:json][timeout:${large ? 60 : 25}]${large ? '' : '[maxsize:134217728]'}[bbox:${box}];(way[building];relation[building];way["building:part"];relation["building:part"];way[highway][area!=yes];way[railway~"^(rail|tram|light_rail)$"];way[waterway];relation[waterway=riverbank];way[natural~"^(water|wood)$"];relation[natural~"^(water|wood)$"];way[landuse~"^(forest|grass|meadow|recreation_ground|village_green|cemetery)$"];relation[landuse=forest];way[leisure~"^(park|garden|pitch)$"];node[natural=tree];);out geom;`;
+  return firstAnswer(servers(), async (url, stop) => {
     try {
-      const res = await fetchChecked(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal, timeout: frame.half > 1500 ? 70000 : 35000 });
-      return parseOsm(readOverpass(await res.text(), new URL(url).host), frame, fallbackHeight);
-    } catch (e) { if (signal?.aborted) throw e; console.warn('Overpass', url, e); errors.push(e instanceof Error ? e.message : String(e)); }
-  }
-  throw new Error([...new Set(errors)].join(' '));
+      const res = await fetchChecked(url, { method: 'POST', body: new URLSearchParams({ data: query }), signal: stop, timeout: large ? 70000 : 30000 });
+      const text = await res.text(), elements = readOverpass(text, new URL(url).host);
+      try { localStorage.setItem(LAST, url); } catch { /* zonder voorkeur */ }
+      void keep(frame, text);
+      return { data: parseOsm(elements, frame, fallbackHeight), date: Date.now() };
+    } catch (e) { if (!stop.aborted) console.warn('Overpass', url, e); throw e; }
+  }, HEAD_START, signal);
 }
 
 export interface Place { label: string; lon: number; lat: number }
