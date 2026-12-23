@@ -1,14 +1,14 @@
 import { BufferAttribute, BufferGeometry, Color, IcosahedronGeometry, Mesh, MeshStandardMaterial, CylinderGeometry } from 'three';
 import { pointInRing, type OsmData } from '../data/osm';
 
-const MAX = 6000;
+export const MAX = 6000;
 /** Vaste toevalsreeks, zodat bomen bij elke opbouw op dezelfde plaats staan. */
-function random(seed: number): () => number {
+export function random(seed: number): () => number {
   let s = seed >>> 0;
   return () => { s = (s + 0x6d2b79f5) >>> 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 }
 
-export interface Tree { x: number; z: number; height: number; mapped: boolean }
+export interface Tree { x: number; z: number; height: number; mapped: boolean; /** Hoogte gemeten uit lidar. */ measured?: boolean; /** Straal van de kruin, in meter. */ crown?: number }
 
 export function plantTrees(osm: OsmData, half: number): Tree[] {
   const r = random(7);
@@ -46,7 +46,7 @@ export class TreeMesh {
     const leaf = new Color(color), wood = new Color('#8b7560'), c = new Color();
     let p = 0;
     trees.forEach((t, i) => {
-      const g = y(t.x, t.z), w = t.height * 0.27, shade = 0.88 + ((i * 37) % 25) / 100;
+      const g = y(t.x, t.z), w = t.crown ?? t.height * 0.27, shade = 0.88 + ((i * 37) % 25) / 100;
       c.copy(leaf).multiplyScalar(shade);
       for (let k = 0; k < crown.length; k += 3, p += 3) {
         pos[p] = t.x + crown[k] * w; pos[p + 1] = g + t.height * 0.64 + crown[k + 1] * t.height * 0.36; pos[p + 2] = t.z + crown[k + 2] * w;

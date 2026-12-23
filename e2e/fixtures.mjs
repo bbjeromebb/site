@@ -14,9 +14,9 @@ export function png(w, h, pixel) {
 }
 
 /** Float32-GeoTIFF met een helling van 10 m naar 30 m (west naar oost) en een heuvel. */
-export function geotiff(w, h, [minX, minY, maxX, maxY], lift = 0) {
+export function geotiff(w, h, [minX, minY, maxX, maxY], lift = 0, value = null) {
   const px = Buffer.alloc(w * h * 4);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const u = x / w - 0.4, v = y / h - 0.4; px.writeFloatLE(lift + 10 + (20 * x) / w + 14 * Math.exp(-(u * u + v * v) * 40), (y * w + x) * 4); }
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const u = x / w - 0.4, v = y / h - 0.4; px.writeFloatLE(value ? value((x + 0.5) / w, (y + 0.5) / h) : lift + 10 + (20 * x) / w + 14 * Math.exp(-(u * u + v * v) * 40), (y * w + x) * 4); }
   const doubles = (a) => { const b = Buffer.alloc(a.length * 8); a.forEach((v, i) => b.writeDoubleLE(v, i * 8)); return b; };
   const shorts = (a) => { const b = Buffer.alloc(a.length * 2); a.forEach((v, i) => b.writeUInt16LE(v, i * 2)); return b; };
   const extra = [[33550, 12, 3, doubles([(maxX - minX) / w, (maxY - minY) / h, 0])], [33922, 12, 6, doubles([0, 0, 0, minX, maxY, 0])], [34735, 3, 16, shorts([1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, 3857])]];
@@ -43,6 +43,18 @@ export function overpass() {
 const X = 'xmlns:xlink="http://www.w3.org/1999/xlink"';
 export const wmsCaps = `<WMS_Capabilities version="1.3.0" xmlns="http://www.opengis.net/wms" ${X}><Service><Title>Testdienst WMS</Title></Service><Capability><Request><GetMap><Format>image/png</Format></GetMap><GetFeatureInfo><Format>text/html</Format></GetFeatureInfo></Request><Layer><Title>alles</Title><CRS>EPSG:31370</CRS><Layer queryable="1"><Name>raster72</Name><Title>Testraster Lambert 72</Title></Layer></Layer></Capability></WMS_Capabilities>`;
 export const wfsCaps = `<WFS_Capabilities version="2.0.0" xmlns:ows="http://www.opengis.net/ows/1.1"><ows:ServiceIdentification><ows:Title>Testdienst WFS</ows:Title></ows:ServiceIdentification><ows:OperationsMetadata><ows:Operation name="GetFeature"><ows:Parameter name="outputFormat"><ows:AllowedValues><ows:Value>application/json</ows:Value></ows:AllowedValues></ows:Parameter></ows:Operation></ows:OperationsMetadata><FeatureTypeList><FeatureType><Name>t:geb</Name><Title>Testgebouwen 3D</Title><DefaultCRS>urn:ogc:def:crs:EPSG::31370</DefaultCRS></FeatureType></FeatureTypeList></WFS_Capabilities>`;
+/** Groenkaart: een bos in het noordoosten (hoog groen), gras in het zuidwesten, akker ertussen. Met `border` ligt de westelijke helft buiten Vlaanderen. */
+export const green = (w, h, bbox, border) => geotiff(w, h, bbox, 0, (x, y) => (border && x < 0.5 ? 0 : x > 0.65 && y < 0.35 ? 1 : x < 0.3 && y > 0.7 ? 2 : x < 0.3 ? 3 : 4));
+const crs = { type: 'name', properties: { name: 'urn:ogc:def:crs:EPSG::31370' } };
+/** Objecten uit het GRB per soort. */
+export function grb(type) {
+  const lines = (name, props, list) => JSON.stringify({ type: 'FeatureCollection', crs, features: list.map(([a, b], i) => ({ type: 'Feature', id: `${name}.${i}`, properties: props[i] ?? props[0], geometry: { type: 'LineString', coordinates: [lambert(...a), lambert(...b)] } })) });
+  if (/Wegsegment/.test(type)) return lines('Wegsegment', [{ LBLMORF: 'weg bestaande uit één rijbaan', LBLSTATUS: 'in gebruik' }, { LBLMORF: 'wandel- of fietsweg, niet toegankelijk voor andere voertuigen', LBLSTATUS: 'in gebruik' }], [[[-400, 0], [400, 0]], [[0, -400], [0, 400]]]);
+  if (/WRL/.test(type)) return lines('WRL', [{}], [[[-400, 100], [400, 100]]]);
+  if (/WTZ/.test(type)) return JSON.stringify({ type: 'FeatureCollection', crs, features: [] });
+  if (/Adres/.test(type)) return JSON.stringify({ type: 'FeatureCollection', crs, features: [[-50, -50], [200, 200]].map(([e, n], i) => ({ type: 'Feature', id: `Adres.${i}`, properties: { STRAATNM: 'Proefstraat', HUISNR: String(7 + i), LBLSTATUS: 'in gebruik' }, geometry: { type: 'Point', coordinates: lambert(e, n) } })) });
+  return wfsData();
+}
 export const wfsData = () => JSON.stringify({ type: 'FeatureCollection', crs: { type: 'name', properties: { name: 'urn:ogc:def:crs:EPSG::31370' } }, features: [[-60, -60, 45], [20, -60, 25]].map(([e, n, h], i) => ({ type: 'Feature', id: `geb.${i}`, properties: { OIDN: 100 + i, HN_P99: h }, geometry: { type: 'Polygon', coordinates: [rect(e, n, 30, 30).map(([a, b]) => lambert(a, b))] } })) });
 
 /** OBJ met Z omhoog op Lambertcoördinaten: 20 × 12 × 15 m. */

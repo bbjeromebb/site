@@ -1,4 +1,5 @@
 import type { App } from '../app';
+import { greenCanvas, THEMES } from '../scene/drape';
 import { ROOFS, totalHeight } from '../design/volume';
 
 /** Leesbare tekening op schaal 1 eenheid = 1 meter, met een groep per laag. */
@@ -15,7 +16,7 @@ export function toSvg(app: App): string {
 <defs><clipPath id="kader"><rect width="${size}" height="${size}"/></clipPath></defs>
 <g clip-path="url(#kader)">
 ${[
-    group('groen', 'fill="#dde2cb"', areas('green')), group('bos', 'fill="#c9d2b4"', areas('forest')), group('water', 'fill="#b8ccd2"', areas('water')),
+    group('groenkaart', '', osm?.green ? [`<image width="${size}" height="${size}" href="${greenCanvas(osm.green, THEMES.maquette).toDataURL('image/png')}"/>`] : []), group('groen', 'fill="#dde2cb"', areas('green')), group('bos', 'fill="#c9d2b4"', areas('forest')), group('water', 'fill="#b8ccd2"', areas('water')),
     group('wegbaan', 'fill="#d0cabd"', areas('road')), group('waterlopen', 'fill="none" stroke="#b8ccd2"', ways('water')), group('paden', 'fill="none" stroke="#e2dccf"', ways('path')), group('wegen', 'fill="none" stroke="#d0cabd"', ways('road')), group('spoor', 'fill="none" stroke="#8d877a"', ways('rail')),
     group('hoogtelijnen', 'fill="none" stroke="#9b8f7a" stroke-width="0.4"', line(false)), group('hoogtelijnen-hoofd', 'fill="none" stroke="#6f6553" stroke-width="0.9"', line(true)),
     group('afstroomlijnen', 'fill="none" stroke="#2f7fae" stroke-width="1"', app.settings.streams ? app.streamLines().map((s) => `<path d="${d(s.points, false)}"/>`) : []),

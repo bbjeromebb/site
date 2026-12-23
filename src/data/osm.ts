@@ -1,6 +1,7 @@
 import type { Frame } from '../geo/frame';
 import type { Heightfield } from '../geo/heightfield';
 import { fetchChecked } from '../services/http';
+import type { Green } from './green';
 
 export type Ring = [number, number][];
 /** Gebouw in scènecoördinaten; ringen zonder herhaald eindpunt. */
@@ -12,7 +13,7 @@ export interface Building {
 }
 export interface Way { kind: 'road' | 'path' | 'rail' | 'water'; width: number; points: Ring }
 export interface Area { kind: 'water' | 'green' | 'forest' | 'road'; polygons: Ring[][] }
-export interface OsmData { buildings: Building[]; ways: Way[]; areas: Area[]; trees: [number, number][]; /** 'grb': alles uit het GRB. 'mixed': gebouwen uit het GRB, de rest uit OpenStreetMap. */ source?: 'grb' | 'mixed' }
+export interface OsmData { buildings: Building[]; ways: Way[]; areas: Area[]; trees: [number, number][]; /** 'grb': gebouwen, wegen en water uit het GRB, met groen als `green` er is. 'mixed': gebouwen uit het GRB, de rest uit OpenStreetMap. */ source?: 'grb' | 'mixed'; green?: Green; /** Het deel buiten Vlaanderen komt uit OpenStreetMap. */ abroad?: boolean }
 
 /** Onafhankelijke publieke servers. overpass.kumi.systems wijst naar dezelfde machine als private.coffee en telt dus niet mee. */
 const ENDPOINTS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter'];

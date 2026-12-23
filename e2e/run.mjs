@@ -17,6 +17,8 @@ const check = (name, ok, detail = '') => { console.log(`${ok ? 'ok  ' : 'FOUT'} 
 async function openPage(options = {}) {
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, acceptDownloads: true, ...options });
   const seen = [];
+  // De meeste scenario's draaien op OpenStreetMap; `flanders` neemt de standaard, de Vlaamse bronnen.
+  if (!options.flanders) await page.addInitScript(() => { if (location.protocol === 'http:' && !localStorage.getItem('terreinmodel.v1')) localStorage.setItem('terreinmodel.v1', JSON.stringify({ settings: { source: 'osm' }, layers: [] })); });
   page.on('pageerror', (e) => check('geen scriptfout', false, e.message));
   page.on('console', (m) => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) check('geen consolefout', false, m.text().slice(0, 300)); });
   const cors = { 'access-control-allow-origin': '*' };
@@ -46,7 +48,8 @@ async function openPage(options = {}) {
       if (options.eraDown?.(q.layers)) return route.fulfill({ status: 404, headers: cors });
       return reply('image/png', fx.period(q.layers));
     }
-    if (u.pathname.includes('/GRB/wfs')) return reply('application/json', fx.wfsData());
+    if (u.pathname.includes('/ANB/wcs')) return options.greenDown?.() ? route.fulfill({ status: 503, headers: cors }) : reply('image/tiff', fx.green(+q.width, +q.height, q.bbox.split(',').map(Number), options.border));
+    if (u.pathname.includes('/GRB/wfs')) return options.grbDown ? route.fulfill({ status: 503, headers: cors }) : reply('application/json', fx.grb(q.typenames ?? ''));
     if (u.host === 'dienst.test' && q.service === 'WFS') return q.request === 'GetCapabilities' ? reply('text/xml', fx.wfsCaps) : reply('application/json', fx.wfsData());
     if (u.host === 's3.amazonaws.com') return reply('image/png', fx.png(256, 256, (x, y) => [128, 15 + Math.floor(x * 8 + y * 4), 0, 255]));
     return route.abort();
@@ -88,7 +91,7 @@ async function main() {
   }
   check('WMS vraagt Lambert 72', seen.some((u) => u.includes('REQUEST=GetMap') && u.includes('CRS=EPSG%3A31370')));
   check('OSM-gebouwen uitgezet na gebouwenlaag', Number(await fact(page, 'Gebouwen')) === 2);
-  await page.locator('summary', { hasText: 'Omgeving uit' }).click(); await page.getByLabel('Gebouwen', { exact: true }).check();
+  await page.locator('summary', { hasText: 'Gebouwen, wegen en groen' }).click(); await page.getByLabel('Gebouwen', { exact: true }).check();
   check('hoogteveld herkend', (await page.locator('.layer', { hasText: 'Testgebouwen' }).getByLabel('Hoogteveld').inputValue()) === 'HN_P99');
 
   await page.setInputFiles('#files', [{ name: 'blok.obj', mimeType: 'text/plain', buffer: Buffer.from(fx.obj()) }]);
@@ -170,7 +173,7 @@ async function layout() {
   const { page } = await openPage(), shown = (l) => page.locator(l).isVisible();
   await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
   const titles = async () => (await page.locator('.left .paneltop h2, .left > details > summary').allInnerTexts()).join(', ');
-  check('context samen', (await titles()) === 'Context, Eigen 3D-gebouwen, Terrein, Omgeving uit OpenStreetMap, Geowebservices en kaartlagen', await titles());
+  check('context samen', (await titles()) === 'Context, Eigen 3D-gebouwen, Terrein, Gebouwen, wegen en groen, Geowebservices en kaartlagen', await titles());
   const [view, source] = await Promise.all(['#scene canvas', '.credits'].map((l) => page.locator(l).boundingBox()));
   check('bronvermelding onder het model, niet erover', Math.round(view.y + view.height) <= Math.round(source.y), `${view.y + view.height} / ${source.y}`);
   await go(page, 'Meten'); check('meten samen', (await titles()) === 'Meten en presenteren, Afstandszones, Meten en notities, Standpunten en presentatie', await titles());
@@ -210,9 +213,9 @@ async function fallback() {
   await page.close();
   let down = true;
   const reload = async (page) => {
-    await page.getByText('Omgeving uit OpenStreetMap', { exact: true }).click();
-    await page.getByRole('button', { name: 'OpenStreetMap opnieuw laden' }).click();
-    await page.getByRole('button', { name: 'OpenStreetMap opnieuw laden' }).waitFor({ state: 'detached', timeout: 20000 }); await idle(page);
+    await page.getByText('Gebouwen, wegen en groen', { exact: true }).click();
+    await page.getByRole('button', { name: 'Opnieuw laden' }).click();
+    await page.getByRole('button', { name: 'Opnieuw laden' }).waitFor({ state: 'detached', timeout: 20000 }); await idle(page);
   };
   // In Vlaanderen neemt het GRB over, daarbuiten volgt een leesbare melding.
   for (const [plek, hash] of [['Vlaanderen', ''], ['Lyon', '#45.76000,4.83500,800']]) {
@@ -575,7 +578,7 @@ async function survey() {
   check('standpunt herstelt zicht en variant', (await page.getByRole('button', { name: 'Plan', exact: true }).getAttribute('aria-pressed')) === 'true' && !(await page.locator('.left-tag').isVisible()));
   await page.getByRole('button', { name: 'Presentatie starten' }).click(); await page.waitForTimeout(500);
   check('presentatie schermvullend', (await page.locator('#scene').boundingBox()).width === 1440 && !(await page.locator('.left').isVisible()));
-  await page.keyboard.press('ArrowRight'); await page.waitForTimeout(700);
+  await page.keyboard.press('ArrowRight'); await page.locator('.show', { hasText: '2 van 2' }).waitFor().catch(() => {}); await page.locator('.left-tag', { hasText: 'Variant A' }).waitFor().catch(() => {});
   check('volgend standpunt', (await page.locator('.show').innerText()).includes('2 van 2') && (await page.locator('.left-tag').innerText()) === 'Variant A (schets)');
   await page.screenshot({ path: `${out}26-presentatie.png` });
   await page.keyboard.press('Escape'); await page.locator('.left').waitFor(); check('presentatie gesloten', (await page.locator('.show').count()) === 0);
@@ -660,8 +663,45 @@ async function share() {
   await page.close();
 }
 
+/** Gebouwen, wegen en groen uit de Vlaamse bronnen: de standaard in Vlaanderen. */
+async function flanders() {
+  const start = async (options) => { const o = await openPage({ flanders: true, ...options }); await o.page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(o.page); await o.page.getByText('Gebouwen, wegen en groen', { exact: true }).click(); return o; };
+  const status = (p) => p.locator('.left p.muted').allInnerTexts().then((t) => t.join(' ')), trees = (t) => Number((/([\d.]+) bomen/.exec(t)?.[1] ?? '0').replace('.', ''));
+  const credits = (p) => p.locator('.credits').textContent();
+  let down = false;
+  await Promise.all([
+    (async () => {
+      const { page, seen } = await start({}), text = await status(page);
+      check('Vlaamse bronnen zonder oproep naar OpenStreetMap', !seen.some((u) => u.includes('overpass')) && !(await credits(page)).includes('OpenStreetMap') && (await credits(page)).includes('Groenkaart'));
+      check('gebouwen, wegen en groen in het rapport', (await fact(page, 'Gebouwen')) === '2' && Number((await fact(page, 'Wegen')).replace(',', '.').split(' ')[0]) === 0.8 && /^1[0-4],/.test(await fact(page, 'Hoog groen')), `${await fact(page, 'Wegen')}, ${await fact(page, 'Hoog groen')}`);
+      check('bomen uit hoog groen met hoogte uit lidar', trees(text) > 200 && /waarvan [\d.]+ met een hoogte uit lidar/.test(text), text.slice(0, 200));
+      await page.getByRole('button', { name: 'Plan', exact: true }).click(); await page.waitForTimeout(600); await page.screenshot({ path: `${out}35-vlaamse-bronnen.png` });
+      // Klik op het eerste gebouw: het adres komt uit het adressenbestand.
+      await page.getByRole('button', { name: 'Centreer' }).click(); await page.waitForTimeout(400);
+      const box = await page.locator('#scene canvas').boundingBox(); let found = false;
+      for (const [dx, dy] of [[-28, 28], [-34, 34], [-22, 22], [-40, 30], [-30, 40]]) { await page.mouse.click(box.x + box.width / 2 + dx, box.y + box.height / 2 + dy); found = await page.locator('.right', { hasText: 'Proefstraat 7' }).waitFor({ timeout: 1500 }).then(() => true, () => false); if (found) break; }
+      check('adres van een aangeklikt gebouw', found);
+      await page.getByRole('combobox', { name: /^Bron/ }).selectOption('osm'); await page.waitForFunction(() => document.querySelector('.credits').textContent.includes('OpenStreetMap') && document.body.dataset.osm === 'ready', null, { timeout: 20000 });
+      check('wisselen naar OpenStreetMap', Number(await fact(page, 'Gebouwen')) > 50);
+      await page.reload(); await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page); check('keuze blijft na herladen', Number(await fact(page, 'Gebouwen')) > 50); await page.close();
+    })(),
+    (async () => {
+      const { page, seen } = await start({ border: true }), text = await status(page), n = Number(await fact(page, 'Gebouwen'));
+      check('OpenStreetMap vult aan buiten Vlaanderen', seen.some((u) => u.includes('overpass')) && text.includes('Buiten Vlaanderen: OpenStreetMap') && n > 15 && n < 60 && (await credits(page)).includes('OpenStreetMap'), `${n} gebouwen`);
+      await page.getByRole('button', { name: 'Plan', exact: true }).click(); await page.waitForTimeout(600); await page.screenshot({ path: `${out}36-grens.png` }); await page.close();
+      const cut = await start({ border: true, osmDown: () => true }); check('storing aan de grens gemeld', (await status(cut.page)).includes('buiten Vlaanderen ontbreken') && (await fact(cut.page, 'Gebouwen')) === '2'); await cut.page.close();
+    })(),
+    (async () => {
+      down = true; const { page } = await start({ greenDown: () => down });
+      check('storing van de Groenkaart gemeld', (await status(page)).includes('Groenkaart antwoordt niet') && (await fact(page, 'Gebouwen')) === '2');
+      down = false; await page.getByRole('button', { name: 'Opnieuw laden' }).click(); await page.getByText(/bomen, waarvan/).waitFor({ timeout: 20000 }); check('Groenkaart opnieuw geladen', true); await page.close();
+      const { page: p } = await start({ grbDown: true }); check('OpenStreetMap neemt over als het GRB uitvalt', Number(await fact(p, 'Gebouwen')) > 50, await fact(p, 'Gebouwen')); await p.close();
+    })(),
+  ]);
+}
+
 const only = process.argv[2];
-const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share };
+const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share, flanders };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

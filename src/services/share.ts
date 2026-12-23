@@ -99,7 +99,7 @@ export function readSettings(v: unknown): Settings {
     lon: num(r.lon, -180, 180, d.lon), lat: num(r.lat, -80, 80, d.lat), size: num(r.size, 200, 6000, d.size),
     elevation: r.elevation === 'wcs' ? (wcs ? 'wcs' : 'auto') : one(r.elevation, ['auto', 'terrarium', 'flat'] as const, 'auto'), detail: one(r.detail, [257, 513, 1025], d.detail), wcs: wcs ?? d.wcs,
     exaggeration: num(r.exaggeration, 0.5, 20, d.exaggeration), smoothing: Math.round(num(r.smoothing, 0, 6, d.smoothing)), contours: bool(r.contours, d.contours), interval: one(r.interval, [0, 0.25, 0.5, 1, 2, 5, 10, 20, 50], 0),
-    buildings: bool(r.buildings, d.buildings), fallbackHeight: num(r.fallbackHeight, 1, 100, d.fallbackHeight), osm: bool(r.osm, d.osm), trees: bool(r.trees, d.trees),
+    buildings: bool(r.buildings, d.buildings), fallbackHeight: num(r.fallbackHeight, 1, 100, d.fallbackHeight), osm: bool(r.osm, d.osm), source: one(r.source, ['vlaanderen', 'osm'] as const, 'osm'), trees: bool(r.trees, d.trees),
     analysis: one(r.analysis, ['none', 'slope', 'aspect', 'curvature', 'roughness', 'position', 'wetness', 'ponding', 'sun'] as const, 'none'), analysisOpacity: num(r.analysisOpacity, 0, 1, d.analysisOpacity),
     streams: bool(r.streams, false), flood: bool(r.flood, false), floodLevel: num(r.floodLevel, -500, 9000, 0), explode: num(r.explode, 0, 3, 0), sunPaths: bool(r.sunPaths, false),
     theme: typeof r.theme === 'string' && Object.hasOwn(THEMES, r.theme) ? r.theme : d.theme, date: date(r.date, d.date), time: num(r.time, 0, 24, d.time), shadows: bool(r.shadows, d.shadows), block: bool(r.block, d.block),
@@ -146,7 +146,7 @@ export function readView(v: unknown): SharedView | null {
   const point = (p: unknown): p is [number, number] => Array.isArray(p) && p.length === 2 && p.every(finite);
   const parts = items(study.parts, 500).map((p): Part => ({ label: str(p.label) ?? 'Gebied', rings: (Array.isArray(p.rings) ? p.rings : []).slice(0, 200).filter((g): g is [number, number][] => Array.isArray(g) && g.length > 2 && g.length < 20000 && g.every(point)) })).filter((p) => p.rings.length);
   return {
-    title: str(r.title, 80) ?? '', settings: readSettings(r.settings), pose, section: num(r.section, -100, 100, 0), layers: kept.filter((l) => l !== null),
+    title: str(r.title, 80) ?? '', settings: { ...readSettings(r.settings), ...(record(r.settings).source || r.grb !== true ? {} : { source: 'vlaanderen' as const }) }, pose, section: num(r.section, -100, 100, 0), layers: kept.filter((l) => l !== null),
     hidden: ids(r.hidden).map(move).filter(real), design,
     edits: Object.fromEntries(ids(Object.keys(edits)).map((k) => [move(k), edits[k]] as const).filter((e): e is [string, number] => e[0] !== null && finite(e[1]) && e[1] > 0 && e[1] < 1000)),
     study: parts.length ? { scope: one<Scope>(study.scope, ['parcels', 'draw', 'feature'], 'draw'), parts } : null,

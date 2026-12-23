@@ -1,7 +1,8 @@
 import type { App, LayerState } from '../app';
 import { fromLonLat, type Frame } from '../geo/frame';
 import { fetchChecked } from '../services/http';
-import type { Feature, Geometry, LayerConfig, Position } from '../services/types';
+import { localLegend, namedLegend, ROW } from '../services/legend';
+import type { Feature, Geometry, Position } from '../services/types';
 import { Sheet, textWidth, toPdf, wrap, type Picture, type Pt } from './pdf';
 import { zip, type Entry } from './zip';
 
@@ -125,20 +126,21 @@ async function jpeg(source: CanvasImageSource, w: number, h: number, opacity = 1
   g.fillStyle = '#ffffff'; g.fillRect(0, 0, w, h); g.globalAlpha = opacity; g.drawImage(source, 0, 0, w, h);
   return { jpeg: await blobOf(c, 'image/jpeg', 0.94), width: w, height: h };
 }
-/** Vraagt een legende met enkel de klassen in het gebied. GeoServer kent die opties, andere servers negeren ze. */
-export function localLegend(c: LayerConfig, frame: Frame): string | null {
-  if (c.kind !== 'wms' || !c.legend || !/request=getlegendgraphic/i.test(c.legend)) return null;
-  const u = new URL(c.legend), crs = c.crs && c.crs !== 'EPSG:4326' && c.crs !== 'CRS:84' ? c.crs : 'EPSG:3857', b = frame.bounds(crs);
-  for (const key of [...u.searchParams.keys()]) if (/^(srs|crs|bbox|srcwidth|srcheight)$/i.test(key)) u.searchParams.delete(key);
-  const own = [...u.searchParams].find(([key]) => /^legend_options$/i.test(key));
-  if (own) u.searchParams.delete(own[0]);
-  for (const [key, v] of Object.entries({ SRS: crs, CRS: crs, BBOX: [b.minX, b.minY, b.maxX, b.maxY].map((x) => x.toFixed(2)).join(','), SRCWIDTH: '800', SRCHEIGHT: '800', LEGEND_OPTIONS: `${own?.[1] ? `${own[1]};` : ''}hideEmptyRules:true` })) u.searchParams.set(key, v);
-  return u.href;
-}
-async function legendOf(l: LayerState, frame: Frame): Promise<ImageBitmap | null> {
+interface Legend { image: CanvasImageSource; width: number; height: number; /** Beeldpunten per pixel. */ scale: number; /** Namen die als tekst in de pdf komen, een per rij. */ labels: string[] }
+const NAME = 2.6, SHARP = 3, PX = 0.2646; // Letterhoogte in mm; een pixel op 96 dpi.
+async function legendOf(l: LayerState, frame: Frame): Promise<Legend | null> {
+  const rows = await namedLegend(l.config, frame).catch(() => null);
+  if (rows?.length) {
+    const c = document.createElement('canvas');
+    const width = Math.ceil(ROW + 8 + Math.max(...rows.map((r) => textWidth(r.label, NAME))) / PX), height = rows.length * ROW;
+    c.width = width * SHARP; c.height = height * SHARP;
+    const g = c.getContext('2d')!; g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, c.height);
+    rows.forEach((r, i) => g.drawImage(r.icon, 0, i * ROW * SHARP, ROW * SHARP, ROW * SHARP));
+    return { image: c, width, height, scale: SHARP, labels: rows.map((r) => r.label) };
+  }
   for (const url of [localLegend(l.config, frame), l.config.legend]) {
     if (!url) continue;
-    try { const img = await createImageBitmap(await (await fetchChecked(url, { timeout: 12000 })).blob()); if (img.width > 4 && img.height > 4) return img; } catch { /* Zonder beperking opnieuw, of zonder legende. */ }
+    try { const img = await createImageBitmap(await (await fetchChecked(url, { timeout: 12000 })).blob()); if (img.width > 4 && img.height > 4) return { image: img, width: img.width, height: img.height, scale: 1, labels: [] }; } catch { /* Zonder beperking opnieuw, of zonder legende. */ }
   }
   return null;
 }
@@ -197,7 +199,7 @@ async function sheet(app: App, l: LayerState, { paper, context }: PdfOptions): P
   s.path([[[nx, y + 3.4], [nx + 1.7, y - 1.6], [nx, y - 0.4], [nx - 1.7, y - 1.6]]], true, { fill: '#1c211f' });
   s.text(nx - 6, y - 0.6, SMALL + 0.6, 'N', { bold: true });
   y -= 7;
-  const source = [`Bron: ${l.config.attribution || (l.config.kind === 'file' ? `bestand ${l.config.title}` : l.config.title)}.`, context && app.osm && `Ondergrond: ${app.osm.source ? 'Grootschalig Referentiebestand, Digitaal Vlaanderen' : '© OpenStreetMap-bijdragers'}.`, `Afdruk van ${new Date().toLocaleDateString('nl-BE')}.`].filter(Boolean).join(' ');
+  const source = [`Bron: ${l.config.attribution || (l.config.kind === 'file' ? `bestand ${l.config.title}` : l.config.title)}.`, context && app.osm && `Ondergrond: ${[app.osm.source && 'Grootschalig Referentiebestand, Digitaal Vlaanderen', (app.osm.source !== 'grb' || app.osm.abroad) && '© OpenStreetMap-bijdragers'].filter(Boolean).join(' en ')}.`, `Afdruk van ${new Date().toLocaleDateString('nl-BE')}.`].filter(Boolean).join(' ');
   for (const line of wrap(source, SMALL, inner).slice(0, 4)) { s.text(EDGE, y, SMALL, line, { color: '#5b625e' }); y -= 4; }
   y -= 2;
   if (l.features && l.config.vector) {
@@ -209,19 +211,21 @@ async function sheet(app: App, l: LayerState, { paper, context }: PdfOptions): P
   }
   const legend = await legendOf(l, frame);
   if (!legend) return [s];
-  const mm = 0.2646, room = y - EDGE + 2; // Op 96 dpi, hoogstens verkleind tot 60%.
-  const place = async (on: Sheet, top: number, limit: number, source: CanvasImageSource, w0: number, h0: number) => {
+  const mm = PX, room = y - EDGE + 2; // Op 96 dpi, hoogstens verkleind tot 60%.
+  const place = async (on: Sheet, top: number, limit: number, source: CanvasImageSource, w0: number, h0: number, columns: { from: number; height: number; x: number }[]) => {
     const f = Math.min(1, inner / (w0 * mm), limit / (h0 * mm)) * mm, w = w0 * f, h = h0 * f;
-    on.picture(await jpeg(source, w0, h0), [EDGE, top - h], [EDGE + w, top - h], [EDGE, top]);
+    on.picture(await jpeg(source, w0 * legend.scale, h0 * legend.scale), [EDGE, top - h], [EDGE + w, top - h], [EDGE, top]);
+    const size = NAME * (f / mm);
+    for (const c of columns) legend.labels.slice(c.from / ROW, (c.from + c.height) / ROW).forEach((t, i) => on.text(EDGE + (c.x + ROW + 6) * f, top - (i + 0.5) * ROW * f - size * 0.35, size, t));
   };
-  if (room > 8 && legend.height * mm * 0.6 <= room) { await place(s, y + 2, room, legend, legend.width, legend.height); return [s]; }
+  if (room > 8 && legend.height * mm * 0.6 <= room) { await place(s, y + 2, room, legend.image, legend.width, legend.height, [{ from: 0, height: legend.height, x: 0 }]); return [s]; }
   const out = [s], tall = ph - 2 * EDGE - 16;
   for (const [i, p] of legendColumns(legend.width, legend.height, inner / mm / 0.7, tall / mm / 0.7).entries()) {
-    const on = new Sheet(pw, ph), c = document.createElement('canvas'); c.width = p.width; c.height = p.height;
+    const on = new Sheet(pw, ph), c = document.createElement('canvas'); c.width = p.width * legend.scale; c.height = p.height * legend.scale;
     const g = c.getContext('2d')!; g.fillStyle = '#ffffff'; g.fillRect(0, 0, c.width, c.height);
-    for (const { from, height, x } of p.columns) g.drawImage(legend, 0, from, legend.width, height, x, 0, legend.width, height);
+    for (const { from, height, x } of p.columns) g.drawImage(legend.image, ...([0, from, legend.width, height, x, 0, legend.width, height].map((v) => v * legend.scale) as [number, number, number, number, number, number, number, number]));
     on.text(EDGE, ph - EDGE - 4.5, 4.6, `Legende bij ${l.config.title}${i ? `, vervolg ${i}` : ''}`.slice(0, 80), { bold: true });
-    await place(on, ph - EDGE - 11, tall, c, c.width, c.height);
+    await place(on, ph - EDGE - 11, tall, c, p.width, p.height, p.columns);
     if (p.cut) on.text(EDGE, EDGE, SMALL, 'De legende van de dienst is langer dan hier past.', { color: '#5b625e' });
     out.push(on);
   }

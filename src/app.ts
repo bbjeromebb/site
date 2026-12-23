@@ -5,7 +5,8 @@ import { DHMV_DSM, DHMV_SOURCE, DHMV_WCS, heightfieldFromGeoTiff, inFlanders, lo
 import { Frame, fromLonLat, toLonLat } from './geo/frame';
 import { flatHeightfield, type Heightfield } from './geo/heightfield';
 import { cachedOsm, loadOsm, measureHeight, pointInRing, type Building, type OsmData, type Ring } from './data/osm';
-import { loadGrb, onBlock, scenePolygons } from './data/grb';
+import { buildingAddress, loadGrb, onBlock, scenePolygons } from './data/grb';
+import { addAbroad, findTrees, GREEN_SOURCE, loadGreen, type Green } from './data/green';
 import { extensionOf, isSidecar, MODEL_EXTENSIONS, readModel } from './models/load';
 import { ModelItem } from './models/item';
 import { BuildingMesh, buildingsUnder } from './scene/buildings';
@@ -14,7 +15,7 @@ import { annotate } from './scene/annotate';
 import { readDesign, type DesignData } from './design/data';
 import { Design } from './design/design';
 import { RainFlow, SunPaths } from './scene/live';
-import { TreeMesh, plantTrees, type Tree } from './scene/trees';
+import { MAX as MAX_TREES, plantTrees, random, TreeMesh, type Tree } from './scene/trees';
 import { sunPosition } from './scene/sun';
 import { Viewer, type ViewKind } from './scene/viewer';
 import { Screening, type Part, type Scope } from './screening/screening';
@@ -31,6 +32,8 @@ export interface Settings {
   elevation: 'auto' | 'terrarium' | 'wcs' | 'file' | 'flat'; detail: number; wcs: WcsConfig;
   exaggeration: number; smoothing: number; contours: boolean; interval: number;
   buildings: boolean; fallbackHeight: number; osm: boolean;
+  /** Waar gebouwen, wegen en groen in Vlaanderen vandaan komen. Daarbuiten is het altijd OpenStreetMap. */
+  source: 'vlaanderen' | 'osm';
   trees: boolean; analysis: AnalysisKind; analysisOpacity: number; streams: boolean; flood: boolean; floodLevel: number; explode: number; sunPaths: boolean;
   theme: string; date: string; time: number; shadows: boolean; block: boolean;
   /** Tijdreis: periodes en weergave. */
@@ -39,7 +42,7 @@ export interface Settings {
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 export const defaults = (): Settings => ({
   lon: 3.2649, lat: 50.828, size: 1000, elevation: 'auto', detail: 513, wcs: { ...DHMV_WCS }, exaggeration: 1, smoothing: 1, contours: true, interval: 0,
-  buildings: true, fallbackHeight: 7, osm: true, trees: true, analysis: 'none', analysisOpacity: 0.85, streams: false, flood: false, floodLevel: 0, explode: 0, sunPaths: false, theme: 'maquette', date: `${today().slice(0, 4)}-06-21`, time: 15, shadows: true, block: true, era: eraDefaults(),
+  buildings: true, fallbackHeight: 7, osm: true, source: 'vlaanderen', trees: true, analysis: 'none', analysisOpacity: 0.85, streams: false, flood: false, floodLevel: 0, explode: 0, sunPaths: false, theme: 'maquette', date: `${today().slice(0, 4)}-06-21`, time: 15, shadows: true, block: true, era: eraDefaults(),
 });
 
 export interface LayerState {
@@ -59,6 +62,8 @@ export interface Selection { type: 'building'; building: Building; source: strin
 export interface InfoResult { lon: number; lat: number; lambert: [number, number]; elevation: number; slope: number; layers: { title: string; text: string }[]; pending: boolean }
 
 const STORE = 'terreinmodel.v1';
+/** Werk van voor de keuze tussen bronnen: verwijst het naar gebouwen uit OpenStreetMap, dan blijft dat de bron. */
+export const sourceFor = (ids: string[]): Settings['source'] => (ids.some((id) => /^(way|relation)\//.test(id)) ? 'osm' : 'vlaanderen');
 /** Waarde van het hoogteveld als de hoogte uit het oppervlaktemodel komt. */
 export const MEASURED = '__dsm';
 let layerCounter = 0;
@@ -122,6 +127,7 @@ export class App {
     this.frame = new Frame(this.settings.lon, this.settings.lat, this.settings.size);
     this.raw = this.hf = flatHeightfield(this.settings.size);
     this.design = new Design(this);
+    if (this.unsourced) this.settings.source = sourceFor(this.design.data.variants.flatMap((v) => v.removed));
     this.twin.add(this.osmTwin.mesh, this.treeTwin.mesh); this.twin.visible = false;
     this.viewer.content.add(this.osmMesh.mesh, this.treeMesh.mesh, this.design.group);
     this.cap.visible = this.flood.visible = false;
@@ -149,7 +155,7 @@ export class App {
     if (moved) {
       // Opgeladen gebouwen blijven op hun geografische plek staan.
       for (const m of this.models) { const [lon, lat] = previous.toLonLat(m.object.position.x, m.object.position.z); const [x, z] = this.frame.toScene(lon, lat); m.object.position.x = x; m.object.position.z = z; }
-      this.surface = null; this.heights.clear(); this.design.cancel(); this.design.select(null); this.screening.reset(); this.era.reset();
+      this.surface = null; this.sourceNote = ''; this.heights.clear(); this.design.cancel(); this.design.select(null); this.screening.reset(); this.era.reset();
       this.osm = this.grb = null; if (!this.landing) this.preferGrb = false; this.osmDate = null; this.trees = []; this.selection = null; this.info = null; this.basin = null;
       for (const l of this.layers) { l.raster = undefined; l.features = undefined; this.dropMesh(l); }
     }
@@ -159,13 +165,13 @@ export class App {
       if (signal.aborted) return;
       this.raw = flatHeightfield(s.size);
       this.notify(`Hoogtedata: ${message(e)} Het terrein is vlak weergegeven.`, 'error');
-    }).then(() => { if (!signal.aborted) { this.ready = true; this.rebuildTerrain(); if (moved || !this.framed) { this.viewer.frameArea(s.size, this.height); this.framed = true; } const { landing } = this; this.landing = null; landing?.(); } });
+    }).then(() => { if (!signal.aborted) { this.ready = true; this.plant(); this.rebuildTerrain(); if (moved || !this.framed) { this.viewer.frameArea(s.size, this.height); this.framed = true; } const { landing } = this; this.landing = null; landing?.(); } });
     const surface = inFlanders(s.lon, s.lat) && !this.surface
       ? loadWcs(DHMV_DSM, this.frame, Math.min(1601, s.size + 1), signal).then((d) => { if (!signal.aborted) this.surface = d; }).catch((e) => { if (!signal.aborted) this.notify(`Oppervlaktemodel: ${message(e)} Gebouwhoogtes worden geschat.`); })
       : Promise.resolve();
     // Het model wacht niet op OpenStreetMap: gebouwen, wegen en groen komen erbij zodra ze er zijn.
     if (s.osm || s.buildings || s.trees) void this.surroundings(signal); else this.osmState = 'idle';
-    await Promise.all([elevation, surface.then(async () => { await elevation; if (!signal.aborted) { this.heights.clear(); for (const l of this.layers) this.suggestHeight(l); this.rebuildBuildings(); } }), ...this.layers.map((l) => this.loadLayer(l))]);
+    await Promise.all([elevation, surface.then(async () => { await elevation; if (!signal.aborted) { this.heights.clear(); for (const l of this.layers) this.suggestHeight(l); this.plant(); this.rebuildBuildings(); } }), ...this.layers.map((l) => this.loadLayer(l))]);
     this.busy--;
     if (!signal.aborted) { this.paint(); if (s.analysis === 'sun') void this.updateAnalysis(); this.changed(); if (s.era.on) void this.era.start(); } else this.changed();
   }
@@ -192,10 +198,11 @@ export class App {
     const s = this.settings, { frame } = this, flemish = inFlanders(s.lon, s.lat);
     clearTimeout(this.osmTimer);
     this.osmState = 'loading'; this.changed();
+    if (flemish && s.source === 'vlaanderen' && ((await this.flemish(signal, attempt)) || signal.aborted)) return;
     const kept = fresh ? null : await cachedOsm(frame, s.fallbackHeight);
     if (signal.aborted) return;
     if (flemish && !this.grb && (!kept || this.preferGrb || this.grbIds().length)) {
-      void loadGrb(frame, s.fallbackHeight, signal).then((d) => { if (!signal.aborted) { this.grb = d; this.adopt(this.osm ?? d); } }).catch((e) => { if (!signal.aborted) console.warn('GRB', message(e)); });
+      void loadGrb(frame, s.fallbackHeight, signal).then((d) => { if (!signal.aborted && d.buildings.length + d.areas.reduce((n, a) => n + a.polygons.length, 0)) { this.grb = d; this.adopt(this.osm ?? d); } }).catch((e) => { if (!signal.aborted) console.warn('GRB', message(e)); });
     }
     try {
       const { data, date } = kept ?? (await loadOsm(frame, s.fallbackHeight, signal));
@@ -217,23 +224,85 @@ export class App {
       this.changed();
     }
   }
+  /** Waarom de Vlaamse bronnen niet volledig zijn. */
+  sourceNote = '';
+  /**
+   * Bouwt de omgeving op uit het GRB, het Wegenregister en de Groenkaart. Geeft false als het gebied buiten Vlaanderen ligt
+   * of als het GRB niet antwoordt; dan neemt OpenStreetMap over.
+   */
+  private async flemish(signal: AbortSignal, attempt: number): Promise<boolean> {
+    const s = this.settings, { frame } = this;
+    this.sourceNote = '';
+    const early = this.osm?.source === 'grb' && !this.osm.abroad ? this.osm : null;
+    const grbs = early ? Promise.resolve(early) : loadGrb(frame, s.fallbackHeight, signal);
+    const greens = loadGreen(frame, signal).catch((e) => { if (!signal.aborted) console.warn('Groenkaart', message(e)); return null; });
+    // Gebouwen en wegen staan er al terwijl het groen nog komt.
+    void grbs.then((d) => { if (!signal.aborted && d.buildings.length) this.adopt(d); }, () => {});
+    let d: OsmData;
+    try { d = await grbs; } catch (e) { if (!signal.aborted) console.warn('GRB', message(e)); return false; }
+    const green = await greens;
+    if (signal.aborted) return true;
+    const empty = !d.buildings.length && !d.areas.some((a) => a.polygons.length);
+    if (green ? green.outside > 0.995 : empty) return false;
+    this.osmDate = null;
+    if (green) d = { ...d, green };
+    this.adopt(d);
+    if (!green) {
+      this.osmState = 'failed'; this.sourceNote = 'De Groenkaart antwoordt niet. Bomen en groen ontbreken nog.';
+      if (!attempt) this.notify('De Groenkaart antwoordt niet. Bomen en groen volgen als een nieuwe poging lukt.');
+      if (attempt < 2) this.osmTimer = window.setTimeout(() => { if (!signal.aborted) void this.surroundings(signal, true, attempt + 1); }, attempt ? 60000 : 20000);
+      this.changed(); return true;
+    }
+    // Aan de grens vult OpenStreetMap het deel buiten Vlaanderen aan. Op zee levert dat niets op, maar het stoort ook niet.
+    if (green.outside > 0.005) {
+      try {
+        const { data, date } = (await cachedOsm(frame, s.fallbackHeight)) ?? (await loadOsm(frame, s.fallbackHeight, signal));
+        if (signal.aborted) return true;
+        this.osmDate = date; this.adopt(addAbroad(d, data));
+      } catch (e) {
+        if (signal.aborted) return true;
+        console.warn('OpenStreetMap', message(e));
+        this.osmState = 'failed'; this.sourceNote = 'Een deel van het gebied ligt buiten Vlaanderen of op zee. OpenStreetMap antwoordt niet, dus gebouwen en wegen buiten Vlaanderen ontbreken.';
+        if (!attempt) this.notify('OpenStreetMap antwoordt niet. Gebouwen en wegen buiten Vlaanderen ontbreken nog.');
+        if (attempt < 2) this.osmTimer = window.setTimeout(() => { if (!signal.aborted) void this.surroundings(signal, true, attempt + 1); }, attempt ? 60000 : 20000);
+        this.changed(); return true;
+      }
+    }
+    this.osmState = 'ready'; this.changed();
+    return true;
+  }
+  /** Wisselt tussen de Vlaamse bronnen en OpenStreetMap. */
+  async setSource(source: Settings['source']): Promise<void> {
+    this.settings.source = source; this.save();
+    this.osm = null; this.preferGrb = false;
+    if (this.ready) await this.surroundings(this.abort.signal); else this.changed();
+  }
+  get flanders(): boolean { return inFlanders(this.settings.lon, this.settings.lat); }
+  /** Bomen uit de Groenkaart met de hoogte uit de lidar, en uit OpenStreetMap waar die de bron is. */
+  private plant(): void {
+    const d = this.osm;
+    if (!d) { this.trees = []; return; }
+    const rest = plantTrees(d, this.frame.half), { surface } = this;
+    const height = surface && this.canMeasure ? (x: number, z: number) => surface.sample(x, z) - this.raw.sample(x, z) : null;
+    this.trees = d.green ? [...findTrees(d.green, height, d.buildings, random(11), MAX_TREES - Math.min(rest.length, MAX_TREES / 2)), ...rest] : rest;
+  }
   /** Gebouwen uit het GRB die verborgen, gesloopt of aangepast zijn. */
   private grbIds(): string[] { return [...this.hidden, ...Object.keys(this.edits), ...this.design.data.variants.flatMap((v) => v.removed)].filter((id) => id.startsWith('grb/')); }
   /** Zet nieuwe omgevingsgegevens in het model. Zijn er al GRB-gebouwen bewerkt, dan blijven die staan en komt enkel de rest uit OpenStreetMap. */
   private adopt(d: OsmData): void {
     const { grb } = this;
-    if (grb && d !== grb && d.source !== 'mixed') {
+    if (grb && d !== grb && !d.source) {
       const ids = new Set(this.grbIds());
       if (this.preferGrb || grb.buildings.some((b) => ids.has(b.id))) d = { ...d, buildings: grb.buildings, source: 'mixed' };
     }
     if (d === this.osm) return;
-    this.osm = d; this.trees = plantTrees(d, this.frame.half);
+    this.osm = d; if (this.ready) this.plant();
     if (this.selection && /^(grb|way|relation)\//.test(this.selection.building.id) && !d.buildings.some((b) => b.id === this.selection!.building.id)) this.selection = null;
     if (this.ready) { this.rebuildBuildings(); this.paint(); if (this.settings.analysis === 'sun') void this.updateAnalysis(); }
     this.changed();
   }
   async retryOsm(): Promise<void> { await this.surroundings(this.abort.signal, true); }
-  get buildingSource(): string { return this.osm?.source ? 'GRB' : 'OpenStreetMap'; }
+  sourceOf(b: Building): string { return b.id.startsWith('grb/') ? 'GRB' : 'OpenStreetMap'; }
   get height(): number { return (this.hf.max - this.hf.min) * this.settings.exaggeration; }
 
   private loadElevation(signal: AbortSignal): Promise<Heightfield> {
@@ -261,7 +330,7 @@ export class App {
     if (!this.ready) { this.changed(); return; }
     this.busy++; this.changed();
     const { signal } = this.abort;
-    try { this.raw = await this.loadElevation(signal); if (!signal.aborted) this.rebuildTerrain(); }
+    try { this.raw = await this.loadElevation(signal); if (!signal.aborted) { this.heights.clear(); this.plant(); this.rebuildTerrain(); } }
     catch (e) { if (!signal.aborted) this.notify(`Hoogtedata: ${message(e)}`, 'error'); }
     finally { this.busy--; this.changed(); }
   }
@@ -736,7 +805,7 @@ export class App {
     return { share: wet / this.hf.data.length, buildings: this.buildingBases().filter((b) => b.base < level).length };
   }
 
-  report(): { min: number; max: number; slope: number; steep: number; buildings: number; footprint: number; volume: number; estimated: number; roads: number; trees: number; ponding: number; sunrise: string; sunset: string } {
+  report(): { min: number; max: number; slope: number; steep: number; buildings: number; footprint: number; volume: number; estimated: number; roads: number; trees: number; green: Green | null; ponding: number; sunrise: string; sunset: string } {
     const slope = derive(this.hf, 'slope', this.hydrology);
     let sum = 0, steep = 0, pond = 0;
     for (const v of slope) { sum += v; if (v > 10) steep++; }
@@ -751,7 +820,7 @@ export class App {
     const up: Date[] = [];
     for (let t = 0; t < 1440; t += 2) { const at = new Date(y, m - 1, d, 0, t); if (sunPosition(at, this.frame.lon, this.frame.lat).altitude > -0.0145) up.push(at); }
     const clock = (x?: Date) => (x ? x.toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' }) : '-');
-    return { min: this.hf.min, max: this.hf.max, slope: sum / slope.length, steep: steep / slope.length, buildings: list.length, footprint, volume, estimated, roads, trees: this.trees.length, ponding: pond, sunrise: clock(up[0]), sunset: clock(up[up.length - 1]) };
+    return { min: this.hf.min, max: this.hf.max, slope: sum / slope.length, steep: steep / slope.length, buildings: list.length, footprint, volume, estimated, roads, trees: this.trees.length, green: this.osm?.green ?? null, ponding: pond, sunrise: clock(up[0]), sunset: clock(up[up.length - 1]) };
   }
 
   // Zicht -------------------------------------------------------------------
@@ -829,13 +898,25 @@ export class App {
     const volume = this.design.volumeOf(mesh);
     if (volume) { this.design.select(volume); this.rebuildBuildings(); return; }
     this.design.select(null);
-    const owner = mesh === this.osmTwin.mesh ? { mesh: this.osmTwin, source: this.buildingSource } : mesh === this.osmMesh.mesh ? { mesh: this.osmMesh, source: this.buildingSource } : this.layers.flatMap((l) => [{ mesh: l.mesh, source: l.config.title }, { mesh: l.twin, source: l.config.title }]).find((l) => l.mesh?.mesh === mesh);
+    const owner = mesh === this.osmTwin.mesh ? { mesh: this.osmTwin, source: '' } : mesh === this.osmMesh.mesh ? { mesh: this.osmMesh, source: '' } : this.layers.flatMap((l) => [{ mesh: l.mesh, source: l.config.title }, { mesh: l.twin, source: l.config.title }]).find((l) => l.mesh?.mesh === mesh);
     const range = owner?.mesh?.find(hit.faceIndex ?? -1);
-    this.selection = range ? { type: 'building', building: range.building, source: owner!.source } : null;
+    this.selection = range ? { type: 'building', building: range.building, source: owner!.source || this.sourceOf(range.building) } : null;
+    void this.address();
     this.rebuildBuildings();
     await this.inspect(hit.point);
   }
 
+  private readonly addresses = new Map<string, string>();
+  /** Zoekt het adres van een aangeklikt GRB-gebouw op; het GRB zelf kent enkel de omtrek. */
+  private async address(): Promise<void> {
+    const b = this.selection?.building;
+    if (!b?.id.startsWith('grb/')) return;
+    try {
+      const found = this.addresses.get(b.id) ?? (await buildingAddress(b, this.frame));
+      this.addresses.set(b.id, found);
+      if (found && this.selection?.building.id === b.id) { this.selection.building = { ...this.selection.building, name: found }; this.changed(); }
+    } catch (e) { console.warn('Adres', message(e)); }
+  }
   private async inspect(p: Vector3): Promise<void> {
     this.infoAbort.abort();
     this.infoAbort = new AbortController();
@@ -856,7 +937,8 @@ export class App {
     const out = new Set<string>();
     for (const side of this.era.comparing ? (['left', 'right'] as const) : (['left'] as const)) { const p = this.era.shown(side)?.period; if (p) out.add(p.config.attribution || p.title); }
     if (this.osm?.source) out.add('Grootschalig Referentiebestand, Digitaal Vlaanderen');
-    if (this.osm && this.osm.source !== 'grb') out.add('© OpenStreetMap-bijdragers');
+    if (this.osm?.green) out.add(GREEN_SOURCE);
+    if (this.osm && (this.osm.source !== 'grb' || this.osm.abroad)) out.add('© OpenStreetMap-bijdragers');
     if (this.ready) out.add(this.raw.source);
     for (const l of this.layers) if (l.config.visible && l.status === 'ready') out.add(l.config.attribution || l.config.title);
     return [...out];
@@ -874,11 +956,14 @@ export class App {
     try { localStorage.setItem(STORE, JSON.stringify({ settings: { ...s, elevation: s.elevation === 'file' ? 'auto' : s.elevation, flood: false, explode: 0, era: { ...s.era, on: false } }, layers: this.layers.filter((l) => l.config.kind !== 'file').map((l) => l.config) })); } catch { /* opslag vol of geblokkeerd */ }
     history.replaceState(null, '', `#${s.lat.toFixed(5)},${s.lon.toFixed(5)},${s.size}`);
   }
+  /** De bewaarde instellingen kennen de keuze tussen bronnen nog niet. */
+  private unsourced = false;
   private restore(): void {
     try {
       const stored = JSON.parse(localStorage.getItem(STORE) ?? 'null');
       if (stored) {
         this.settings = { ...defaults(), ...stored.settings, era: { ...eraDefaults(), ...stored.settings.era } };
+        this.unsourced = !stored.settings.source;
         if (!THEMES[this.settings.theme]) this.settings.theme = 'maquette';
         this.layers = (stored.layers as LayerConfig[]).map((config) => ({ config, status: 'idle' }));
       }
@@ -940,6 +1025,7 @@ export class App {
     for (const { features, ...config } of p.layers) { const { id } = config, l = this.push(config); l.fileFeatures = features; if (id) names.set(id, l.config.id); }
     this.relabel(design, p.hidden, p.edits ?? {}, names);
     if (design.compare) this.settings.era.compare = false;
+    if (!p.settings.source) this.settings.source = sourceFor([...this.hidden, ...Object.keys(this.edits), ...design.variants.flatMap((v) => v.removed)]);
     this.design.load(design);
     await this.generate();
     if (p.study) this.screening.restore(p.study.scope, p.study.parts); else this.screening.reset();

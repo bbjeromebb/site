@@ -1,6 +1,7 @@
 import type { Contour } from '../geo/contours';
 import type { Heightfield } from '../geo/heightfield';
 import type { Frame } from '../geo/frame';
+import { FIELD, HIGH, LOW, type Green } from '../data/green';
 import type { OsmData, Ring } from '../data/osm';
 import type { Feature, Geometry, LayerConfig, Position } from '../services/types';
 
@@ -17,6 +18,22 @@ const mix = (a: string, b: string, t: number): number[] => {
   const x = p(a), y = p(b);
   return x.map((v, i) => v + (y[i] - v) * t);
 };
+
+const greens = new WeakMap<Green, Map<DrapeTheme, HTMLCanvasElement>>();
+/** Groenkaart in de kleuren van het thema; buiten het groen is het beeld doorzichtig. */
+export function greenCanvas(g: Green, theme: DrapeTheme): HTMLCanvasElement {
+  let made = greens.get(g);
+  if (!made) greens.set(g, (made = new Map()));
+  let c = made.get(theme);
+  if (c) return c;
+  c = document.createElement('canvas'); c.width = c.height = g.n;
+  const ctx = c.getContext('2d')!, img = ctx.createImageData(g.n, g.n), rgb = (hex: string, alpha: number) => [...[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)), alpha];
+  const colors: Record<number, number[]> = { [HIGH]: rgb(theme.forest, 255), [LOW]: rgb(theme.green, 255), [FIELD]: rgb(theme.green, 110) };
+  g.data.forEach((v, i) => { const q = colors[v]; if (q) img.data.set(q, i * 4); });
+  ctx.putImageData(img, 0, 0);
+  made.set(theme, c);
+  return c;
+}
 
 export interface DrapeInput {
   frame: Frame; hf: Heightfield; theme: DrapeTheme; osm: OsmData | null; showOsm: boolean; contours: Contour[] | null;
@@ -54,6 +71,7 @@ export class Drape {
       draw: (ctx) => {
         const k = scale(ctx);
         ctx.lineCap = ctx.lineJoin = 'round';
+        if (osm.green && !o.overlays.length) { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(greenCanvas(osm.green, theme), 0, 0, ctx.canvas.width, ctx.canvas.height); }
         for (const kind of ['green', 'forest', 'water', 'road'] as const) {
           // Groenvlakken blijven doorschijnend als er een analyse onder ligt.
           ctx.globalAlpha = !o.overlays.length || kind === 'water' ? 1 : kind === 'road' ? 0.6 : 0;

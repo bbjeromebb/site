@@ -22,6 +22,8 @@ import { hasView, readViewLink } from './services/share';
 import { hasSet, isFavourite, readArea, readLink, toggleFavourite } from './services/sets';
 import { GROUPS, icon, isNarrow, loadLayout, REPORT_ICON, storeLayout, type Group, type Side } from './ui/layout';
 import { openServices } from './ui/services';
+import { legendRows } from './services/legend';
+import type { LayerConfig } from './services/types';
 import { dialog, h, nl, numberField, select, slider, toast, toggle } from './ui/dom';
 
 const root = document.getElementById('app')!;
@@ -133,17 +135,33 @@ function openWcs(): void {
 
 /** Waar de omgeving nu vandaan komt en wat er nog onderweg is. */
 function osmStatus(): (Node | false)[] {
-  const { osm, osmState, osmDate } = app, note = (t: string) => h('p', { class: 'muted', role: 'status' }, t);
+  const { osm, osmState, osmDate, sourceNote } = app, note = (t: string) => h('p', { class: 'muted', role: 'status' }, t), local = app.flanders && s().source === 'vlaanderen';
   const day = osmDate ? new Date(osmDate).toLocaleDateString('nl-BE') : '', mixed = osm?.source === 'mixed' && 'Je hebt gebouwen uit het GRB aangepast; die blijven staan.';
-  if (osmState === 'loading') return [note(osm?.source === 'grb' ? 'Je ziet nu gebouwen, wegen en water uit het GRB. OpenStreetMap laadt op de achtergrond en voegt bomen en groen toe.' : 'OpenStreetMap laadt…')];
-  if (osmState === 'failed') return [
-    note(osm?.source === 'grb' ? 'OpenStreetMap antwoordde niet; gebouwen, wegen en water komen nu uit het GRB.' : osm ? `OpenStreetMap antwoordde niet; je ziet de gegevens van ${day} uit deze browser.` : 'De publieke servers van OpenStreetMap gaven geen gegevens.'),
-    button('OpenStreetMap opnieuw laden', () => void app.retryOsm())];
-  return osmDate ? [h('p', { class: 'muted' }, `Gegevens van ${day}. `, mixed || '', h('button', { class: 'link inline', onclick: () => void app.retryOsm() }, 'Vernieuwen'))] : [];
+  const pick = app.flanders && select('Bron', s().source, [['vlaanderen', 'GRB en Groenkaart'], ['osm', 'OpenStreetMap']], (v) => void app.setSource(v as 'vlaanderen' | 'osm'));
+  const again = button('Opnieuw laden', () => void app.retryOsm());
+  if (local && sourceNote) return [pick, note(sourceNote), again];
+  if (osmState === 'loading') return [pick, note(local ? 'Gebouwen, wegen en groen laden…' : osm?.source === 'grb' ? 'Je ziet nu gebouwen, wegen en water uit het GRB. OpenStreetMap laadt op de achtergrond.' : 'OpenStreetMap laadt…')];
+  if (osmState === 'failed') return [pick,
+    note(osm?.source === 'grb' ? 'OpenStreetMap antwoordde niet; gebouwen, wegen en water komen nu uit het GRB.' : osm ? `OpenStreetMap antwoordde niet; je ziet de gegevens van ${day} uit deze browser.` : 'De publieke servers van OpenStreetMap gaven geen gegevens.'), again];
+  if (osm?.green) {
+    const n = app.trees.filter((t) => t.mapped), measured = n.filter((t) => t.measured).length;
+    return [pick, note(`Gebouwen, wegen (Wegenregister) en water uit het GRB, groen uit de Groenkaart 2024.${osm.abroad ? ` Buiten Vlaanderen: OpenStreetMap, ${day}.` : ''}`),
+      n.length > 0 && note(`${nl(n.length)} bomen, waarvan ${nl(measured)} met een hoogte uit lidar (2013-2015) en ${nl(n.length - measured)} geschat. De plaats is afgeleid uit hoog groen, niet ingemeten.`)];
+  }
+  return [pick, local && note('Dit gebied ligt buiten de Vlaamse gegevens. Gebouwen, wegen en groen komen uit OpenStreetMap.'), osmDate ? h('p', { class: 'muted' }, `Gegevens van ${day}. `, mixed || '', h('button', { class: 'link inline', onclick: () => void app.retryOsm() }, 'Vernieuwen')) : false];
 }
 
 const ANALYSES: [AnalysisKind, string][] = [['none', 'Geen'], ['slope', 'Helling'], ['aspect', 'Oriëntatie'], ['curvature', 'Kromming'], ['roughness', 'Ruwheid'], ['position', 'Relatieve ligging'], ['wetness', 'Natheidsindex'], ['ponding', 'Laagtes'], ['sun', 'Zonuren op gekozen datum']];
 
+/** Welke legendes openstaan; het paneel wordt vaak opnieuw opgebouwd. */
+const legendsOpen = new Set<string>();
+function serviceLegend(c: LayerConfig): HTMLElement {
+  const opened = legendsOpen.has(c.id), rows = opened ? legendRows(c, app.frame, refresh) : null;
+  const d: HTMLDetailsElement = h('details', { class: 'service-legend' }, h('summary', { onclick: () => { if (d.open) legendsOpen.delete(c.id); else { legendsOpen.add(c.id); refresh(); } } }, 'Legende'),
+    rows ? h('ul', {}, rows.map((r) => h('li', {}, h('img', { src: r.icon.toDataURL(), alt: '' }), r.label))) : h('img', { src: c.legend, alt: `Legende van ${c.title}`, loading: 'lazy' }));
+  d.open = opened;
+  return d;
+}
 function layerCard(l: LayerState, i: number): HTMLElement {
   const c = l.config;
   const x = c.extrude;
@@ -166,7 +184,7 @@ function layerCard(l: LayerState, i: number): HTMLElement {
       x.enabled && select('Hoogteveld', x.attribute, [['', `Vaste hoogte (${x.fallback} m)`], ...(app.canMeasure ? [[MEASURED, 'Gemeten uit DHMV II (lidar)'] as [string, string]] : []), ...(l.attributes ?? []).map((a): [string, string] => [a, a])], (v) => { x.attribute = v; app.rebuildExtrusion(l); app.save(); refresh(); }),
       x.enabled && x.attribute && x.attribute !== MEASURED && select('Waarde is', x.mode, [['relative', 'Hoogte boven maaiveld'], ['absolute', 'Absoluut peil (mTAW)']], (v) => { x.mode = v as 'relative'; app.rebuildExtrusion(l); app.save(); }),
       x.enabled && numberField(x.attribute ? 'Hoogte zonder waarde, m' : 'Hoogte, m', x.fallback, 0.5, (v) => { x.fallback = Math.max(0.5, v); app.rebuildExtrusion(l); app.save(); refresh(); }, 0.5)),
-    c.legend && h('details', { class: 'service-legend' }, h('summary', {}, 'Legende'), h('img', { src: c.legend, alt: `Legende van ${c.title}`, loading: 'lazy' })));
+    c.legend && serviceLegend(c));
 }
 
 function studyPanel(): (Node | false)[] {
@@ -203,10 +221,10 @@ function contextPanel(): Node[] {
       toggle('Hoogtelijnen', s().contours, (v) => { s().contours = v; app.paint(); app.save(); }),
       select('Interval', String(s().interval), [['0', `Automatisch (${nl(app.interval, app.interval < 1 ? 2 : 0)} m)`], ...['0.25', '0.5', '1', '2', '5', '10', '20', '50'].map((v): [string, string] => [v, `${v.replace('.', ',')} m`])], (v) => { s().interval = Number(v); app.updateContours(); refresh(); }),
       toggle('Sokkel', s().block, (v) => { s().block = v; app.paint(); app.save(); })),
-    section('Omgeving uit OpenStreetMap', false,
+    section('Gebouwen, wegen en groen', false,
       ...osmStatus(),
       toggle('Gebouwen', s().buildings, (v) => { s().buildings = v; app.rebuildBuildings(); app.save(); }),
-      toggle('Bomen', s().trees, (v) => { s().trees = v; app.rebuildBuildings(); app.save(); }, 'In bossen willekeurig geplaatst'),
+      toggle('Bomen', s().trees, (v) => { s().trees = v; app.rebuildBuildings(); app.save(); }, app.osm?.green ? 'Uit hoog groen en lidar' : 'In bossen willekeurig geplaatst'),
       toggle('Wegen, water en groen', s().osm, (v) => { s().osm = v; app.paint(); app.save(); }),
       hiddenCount > 0 && button(`${hiddenCount} verborgen ${hiddenCount === 1 ? 'gebouw' : 'gebouwen'} terugzetten`, () => app.restoreHidden(), 'quiet')),
     section('Geowebservices en kaartlagen', true,
@@ -292,7 +310,7 @@ function areaReport(): Node[] {
   return [facts([
     ['Hoogte', `${nl(r.min, 1)} tot ${nl(r.max, 1)} m`], ['Reliëf', `${nl(r.max - r.min, 1)} m`], ['Gemiddelde helling', `${nl(r.slope, 1)}°`], ['Steiler dan 10°', `${nl(r.steep * 100, 1)}%`], ['Berging in laagtes', `${nl(r.ponding)} m³`],
     ['Gebouwen', nl(r.buildings)], ['Bebouwd', `${nl((r.footprint / s().size ** 2) * 100, 1)}%`], ['Bouwvolume', `${nl(r.volume / 1000)} × 1000 m³`], ['Hoogte geschat', r.buildings ? `${nl((r.estimated / r.buildings) * 100)}%` : '-'],
-    ['Wegen', app.osm && !app.osm.source ? `${nl(r.roads / 1000, 1)} km` : '-'], ['Zon op / onder', `${r.sunrise} / ${r.sunset}`]])];
+    ['Wegen', r.roads ? `${nl(r.roads / 1000, 1)} km` : '-'], ...(r.green ? [['Hoog groen', `${nl(r.green.high * 100, 1)}%`], ['Laag groen', `${nl(r.green.low * 100, 1)}%`]] as [string, string][] : []), ['Zon op / onder', `${r.sunrise} / ${r.sunset}`]])];
 }
 function studySide(): Node[] {
   const x = app.screening;

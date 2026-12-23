@@ -19,6 +19,9 @@ npm run dev
 | Onderdeel | Inhoud |
 | --- | --- |
 | Hoogte | Digitaal Hoogtemodel Vlaanderen II via WCS, wereldwijde terugval (Terrain Tiles), eigen WCS of GeoTIFF |
+| Gebouwen, wegen en water | In Vlaanderen uit het GRB en het Wegenregister, daarbuiten uit OpenStreetMap; ook te kiezen in Context |
+| Bomen en groen | In Vlaanderen uit de Groenkaart 2024, met boomhoogte uit lidar |
+| Adres | Klik op een GRB-gebouw toont de adressen in dat gebouw |
 | Gebouwhoogte | In Vlaanderen gemeten uit lidar (oppervlaktemodel min terreinmodel, 90e percentiel), elders uit OpenStreetMap |
 | Eigen gebouwen | IFC, GLB/glTF, OBJ + MTL, DAE, FBX, STL, PLY, 3DS, 3MF, CityJSON, CityGML |
 | Bouwvolumes | Grondvlak tekenen op het terrein, met bouwlagen, plat dak, zadeldak, schilddak of lessenaarsdak. Verschuiven, draaien, en kopiëren met een klik op de nieuwe plek |
@@ -43,7 +46,7 @@ npm run dev
 
 | Plaats | Inhoud |
 | --- | --- |
-| Links, Context | Eigen 3D-gebouwen, terrein, omgeving uit OpenStreetMap, geowebservices |
+| Links, Context | Eigen 3D-gebouwen, terrein, gebouwen, wegen en groen, geowebservices |
 | Links, Weergave | Stijl, verticale schaal, lagen uiteen |
 | Links, Meten | Afstandszones, meten en notities, standpunten |
 | Links, Ontwerp | Bouwvolumes en varianten |
@@ -61,7 +64,23 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 - `.skp`, `.dwg` en `.rvt` zijn niet leesbaar in een browser. Exporteer naar GLB, IFC, DAE of OBJ.
 - Buiten Vlaanderen zijn gebouwhoogtes uit OpenStreetMap vaak geschat; de app vermeldt het aandeel. Gebouwen van na de lidarvlucht van DHMV II krijgen in Vlaanderen ook een geschatte hoogte.
 - Waterpeil en afstroming zijn vereenvoudigd: duikers, riolering en dijken zijn niet meegerekend.
-- In Vlaanderen toont de app eerst gebouwen, wegbaan en water uit het GRB en haalt ze OpenStreetMap (Overpass) op de achtergrond op. Lukt dat niet, dan blijft het GRB staan en ontbreken bomen en groen. De app probeert het nog twee keer en bewaart geslaagde gebieden dertig dagen in de browser. De publieke servers van OpenStreetMap, Nominatim en Overpass zijn bedoeld voor beperkt gebruik. Voorzie eigen diensten bij veel bezoekers.
+- Met OpenStreetMap als bron toont de app in Vlaanderen eerst het GRB en haalt ze OpenStreetMap (Overpass) op de achtergrond op. Lukt dat niet, dan blijft het GRB staan en ontbreken bomen en groen. De app probeert het nog twee keer en bewaart geslaagde gebieden dertig dagen in de browser. De publieke servers van OpenStreetMap, Nominatim en Overpass zijn bedoeld voor beperkt gebruik. Voorzie eigen diensten bij veel bezoekers.
+
+## Bronnen van gebouwen, wegen en groen
+
+| Onderdeel | Vlaamse bronnen (standaard in Vlaanderen) |
+| --- | --- |
+| Gebouwen, wegbaan, water, sporen | GRB, Digitaal Vlaanderen (`GBG`, `WBN`, `WTZ`, `WRL`) |
+| Wegassen en paden | Wegenregister, via het GRB (`Wegsegment`), enkel wegen in gebruik |
+| Groen | Groenkaart Vlaanderen 2024, Agentschap voor Natuur en Bos, raster van 1 m |
+| Boomhoogte | DHMV II, oppervlak min maaiveld, vlucht 2013-2015 |
+
+- Een boom in het model is een afgeleide plaats, geen ingemeten boom. De app zet er een op elke top in de lidar binnen hoog groen (hoger dan 3 m) en vult de rest op. In dicht bos klopt het aantal bomen dus niet.
+- De lidar is ouder dan de Groenkaart. Bomen die sindsdien groeiden, krijgen een geschatte hoogte van 5 tot 9 m; gemeten bomen kunnen nu hoger zijn. Het paneel toont beide aantallen.
+- Boven 6000 bomen staat een boom met een grotere kruin voor een groepje.
+- Aan de grens vult OpenStreetMap enkel het deel aan dat de Groenkaart niet indeelt. In Brussel en buiten Vlaanderen is OpenStreetMap de enige bron.
+- Antwoordt het GRB niet, dan neemt OpenStreetMap over. Antwoordt de Groenkaart niet, dan blijven gebouwen en wegen staan en volgt er een nieuwe poging.
+- Projecten en links van voor deze keuze blijven op OpenStreetMap als ze gebouwen daaruit verbergen of aanpassen.
 
 ## Ruimtelijke doorlichting
 
@@ -94,13 +113,13 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 
 - Een vectorlaag (WFS, OGC API, ArcGIS, bestand) wordt een DXF met lijnen, vlakken en punten op hoogte 0. Objecten die het gebied raken, blijven volledig.
 - Een kaartbeeld (WMS, WMTS, XYZ) bevat geen lijnen. De export is dan een zip met een DXF, het beeld als PNG en een wereldbestand. Pak alles uit in dezelfde map.
-- De pdf vraagt een legende met enkel de klassen in het gebied (GeoServer, `hideEmptyRules`). Namen of codes staan er zoals de bron ze levert.
+- De pdf vraagt een legende met enkel de klassen in het gebied (GeoServer, `hideEmptyRules`). Toont de legende van Mercator enkel codes, zoals bij het gewestplan, dan haalt de app de namen bij de objecten zelf (`src/services/legend.ts`). Andere legendes staan er zoals de bron ze levert.
 - De DXF's zijn gecontroleerd met ezdxf, niet met AutoCAD zelf.
 
 ## Beeld delen
 
 - Alle gegevens staan in de link, achter `#zicht=`. De browser stuurt dat deel niet naar de server. Wie de link heeft, kan alles lezen, en een link is niet in te trekken.
-- Kaartlagen komen bij het openen opnieuw van hun dienst. Wijzigt de dienst, dan wijzigt het beeld mee. Antwoordt OpenStreetMap niet bij de ontvanger, dan ziet die in Vlaanderen het GRB en geen bomen. Voor een vast beeld is er de PNG.
+- Kaartlagen komen bij het openen opnieuw van hun dienst. Wijzigt de dienst, dan wijzigt het beeld mee. De link bewaart de bron van gebouwen, wegen en groen. Met de Vlaamse bronnen is OpenStreetMap enkel nodig buiten Vlaanderen. Voor een vast beeld is er de PNG.
 - Opgeladen 3D-modellen en een eigen GeoTIFF gaan niet mee, een kaartbestand enkel als het klein genoeg is. De app meldt wat ontbreekt; het projectbestand bevat wel alles.
 - Een gedeeld beeld overschrijft het eigen werk van de ontvanger niet, tenzij die op "Overnemen" klikt.
 - Verwijst een link naar een onbekende kaartdienst, dan vraagt de app eerst toestemming.
