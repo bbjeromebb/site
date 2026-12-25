@@ -49,8 +49,8 @@ npm run dev
 | Plaats | Inhoud |
 | --- | --- |
 | Links, Context | Eigen 3D-gebouwen, terrein, gebouwen, wegen en groen, geowebservices |
-| Links, Weergave | Stijl, verticale schaal, lagen uiteen |
-| Links, Meten | Afstandszones, meten en notities, standpunten |
+| Links, Weergave | Stijl, verticale schaal, lagen uiteen, standpunten en presentatie |
+| Links, Meten | Afstandszones, meten en notities |
 | Links, Ontwerp | Bouwvolumes en varianten |
 | Links, Analyse | Terreinanalyse met waterpeil, zon en schaduw, ruimtelijke doorlichting |
 | Links, Tijdreis | Historische kaarten en luchtfoto's |

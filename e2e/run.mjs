@@ -176,7 +176,8 @@ async function layout() {
   check('context samen', (await titles()) === 'Context, Eigen 3D-gebouwen, Terrein, Gebouwen, wegen en groen, Geowebservices en kaartlagen', await titles());
   const [view, source] = await Promise.all(['#scene canvas', '.credits'].map((l) => page.locator(l).boundingBox()));
   check('bronvermelding onder het model, niet erover', Math.round(view.y + view.height) <= Math.round(source.y), `${view.y + view.height} / ${source.y}`);
-  await go(page, 'Meten'); check('meten samen', (await titles()) === 'Meten en presenteren, Afstandszones, Meten en notities, Standpunten en presentatie', await titles());
+  await go(page, 'Meten'); check('meten samen', (await titles()) === 'Meten, Afstandszones, Meten en notities', await titles());
+  await go(page, 'Weergave'); check('weergave samen', (await titles()) === 'Weergave, Stijl en model, Standpunten en presentatie', await titles()); await page.screenshot({ path: `${out}47-weergave.png` }); await go(page, 'Meten');
   const width = async () => (await page.locator('#scene').boundingBox()).width, start = await width();
   // Een nieuwe maat wist het canvas: deze waarnemer kijkt vlak na die van de app of er al opnieuw getekend is.
   await page.evaluate(() => {
@@ -569,11 +570,11 @@ async function survey() {
   await state(''); await page.waitForTimeout(200);
   check('gebouw enkel gesloopt in de variant', left === shown - 1 && Number(await fact(page, 'Gebouwen')) === shown, `${shown} -> ${left}`);
 
-  await open('Meten');
+  await open('Weergave');
   await page.getByRole('button', { name: 'Huidig zicht bewaren' }).click();
   await page.getByRole('button', { name: 'Persp' }).click();
   await state({ label: 'Variant A' });
-  await open('Meten'); await page.getByRole('button', { name: 'Huidig zicht bewaren' }).click();
+  await open('Weergave'); await page.getByRole('button', { name: 'Huidig zicht bewaren' }).click();
   await row('Standpunt 1').locator('.link').click(); await page.waitForTimeout(600);
   check('standpunt herstelt zicht en variant', (await page.getByRole('button', { name: 'Plan', exact: true }).getAttribute('aria-pressed')) === 'true' && !(await page.locator('.left-tag').isVisible()));
   await page.getByRole('button', { name: 'Presentatie starten' }).click(); await page.waitForTimeout(500);
@@ -591,7 +592,7 @@ async function survey() {
   const { page: other } = await openPage();
   await other.locator('#project').setInputFiles(`${out}ontwerp.json`); await idle(other);
   let items = 0;
-  for (const g of ['Ontwerp', 'Meten']) { await go(other, g); items += await other.locator('.left .list li').count(); }
+  for (const g of ['Ontwerp', 'Meten', 'Weergave']) { await go(other, g); items += await other.locator('.left .list li').count(); }
   check('ontwerp uit projectbestand', items === 6 && (await other.locator('.left-tag').innerText()) === 'Variant A (schets)', String(items));
   await other.close();
 }

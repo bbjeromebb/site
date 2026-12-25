@@ -242,7 +242,7 @@ function groupPanel(): Node[] {
   const content = (...nodes: (Node | false)[]) => [h('div', { class: 'content' }, nodes)];
   const body = {
     context: contextPanel, look: lookPanel, analysis: analysisPanel, design: () => content(...volumesPanel(app)), era: () => content(...timePanel(app)),
-    measure: () => [section('Afstandszones', true, ...zonesPanel(app)), section('Meten en notities', true, ...measurePanel(app)), section('Standpunten en presentatie', true, ...viewsPanel(app))],
+    measure: () => [section('Afstandszones', true, ...zonesPanel(app)), section('Meten en notities', true, ...measurePanel(app))],
   }[g.id];
   return [h('div', { class: 'paneltop' }, h('h2', {}, g.title), h('button', { class: 'icon', title: 'Inklappen', 'aria-label': 'Paneel inklappen', onclick: () => fold('left', false) }, '‹')), ...body()];
 }
@@ -354,11 +354,14 @@ const press = (text: string, on: boolean, onclick: () => void) => h('button', { 
 const analyse = (v: string) => { s().analysis = v as AnalysisKind; app.save(); void app.updateAnalysis(); };
 
 function lookPanel(): Node[] {
-  return [h('div', { class: 'content' },
+  return [
+    section('Stijl en model', true,
       h('div', { class: 'seg', role: 'group', 'aria-label': 'Stijl' }, Object.entries(THEMES).map(([k, t]) => press(t.name, s().theme === k, () => { s().theme = k; app.rebuildBuildings(); app.paint(); app.updateSection(); app.save(); refresh(); }))),
       slider({ label: 'Verticaal', value: s().exaggeration, min: 1, max: 5, step: 0.25, format: (v) => `× ${nl(v, 2)}`, commit: (v) => { s().exaggeration = v; app.rebuildTerrain(); app.updateSection(); app.save(); } }),
       slider({ label: 'Lagen uiteen', value: s().explode, min: 0, max: 3, step: 0.25, id: 'explode', format: (v) => (v ? `× ${nl(v, 2)}` : 'uit'), commit: (v) => { s().explode = v; app.paint(); app.setView(app.viewer.kind); } }),
-      press('Draai rond', app.viewer.spin > 0, () => { app.viewer.spin = app.viewer.spin ? 0 : 1.2; refresh(); }))];
+      press('Draai rond', app.viewer.spin > 0, () => { app.viewer.spin = app.viewer.spin ? 0 : 1.2; refresh(); })),
+    section('Standpunten en presentatie', true, ...viewsPanel(app)),
+  ];
 }
 
 function analysisPanel(): Node[] {
