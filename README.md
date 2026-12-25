@@ -104,6 +104,7 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 
 - Volumes, varianten, zones, metingen en standpunten staan in de browser (localStorage) en gaan mee in het projectbestand. Ze houden hun geografische plek als je het gebied verschuift.
 - Een volume is een schets. De app toetst het niet aan voorschriften en zet "schets" bij het beeld, ook in een PNG.
+- De bouwdiepte telt haaks op de voorgevel, de bouwbreedte erlangs. De voorgevel is de eerst getekende zijde; je kunt een andere kiezen. Een vrije vorm rekt in haar geheel mee.
 - De vloeroppervlakte is grondvlak maal bouwlagen, zonder zolder of kelder.
 - Een opgeladen model hoort bij elke toestand, of bij een gekozen variant.
 - De schuiflijn vergelijkt twee varianten of twee periodes, niet allebei tegelijk. Een historische kaart kan wel onder twee varianten liggen.

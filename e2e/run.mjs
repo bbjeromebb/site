@@ -757,8 +757,25 @@ async function cut() {
   await page.close();
 }
 
+/** Bouwbreedte en bouwdiepte van een getekend volume aanpassen. */
+async function resize() {
+  const { page, click, open, near, num } = await planView();
+  const set = async (label, v) => { await page.getByLabel(label).fill(String(v)); await page.getByLabel(label).press('Tab'); await page.waitForTimeout(400); };
+  const area = async () => num(await fact(page, 'Grondvlak')), value = async (label) => Number(await page.getByLabel(label).inputValue());
+  await open('Ontwerp'); await page.getByRole('button', { name: 'Rechthoek tekenen' }).click(); await click(-60, 40); await click(60, 40); await click(60, -40);
+  await page.getByRole('heading', { name: 'Volume 1' }).waitFor();
+  check('getekende breedte en diepte', near(await value('Bouwbreedte, m'), 120, 3) && near(await value('Bouwdiepte, m'), 80, 3), `${await value('Bouwbreedte, m')} × ${await value('Bouwdiepte, m')}`);
+  await page.getByLabel('Dakvorm').selectOption('gable'); await page.screenshot({ path: `${out}45-maat-voor.png` });
+  await set('Bouwbreedte, m', 60); await set('Bouwdiepte, m', 100);
+  check('nieuwe maten', (await area()) === 6000 && (await value('Bouwbreedte, m')) === 60 && (await value('Bouwdiepte, m')) === 100, String(await area()));
+  await page.screenshot({ path: `${out}46-maat-na.png` });
+  await page.getByRole('button', { name: 'Andere voorgevel kiezen' }).click(); await page.waitForTimeout(400); check('andere voorgevel wisselt breedte en diepte', (await value('Bouwbreedte, m')) === 100 && (await value('Bouwdiepte, m')) === 60 && (await area()) === 6000);
+  await set('Bouwdiepte, m', 900); await page.locator('.toast.error', { hasText: 'buiten het gebied' }).waitFor(); check('te grote maat geweigerd', (await area()) === 6000 && (await value('Bouwdiepte, m')) === 60, String(await value('Bouwdiepte, m')));
+  await page.close();
+}
+
 const only = process.argv[2];
-const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share, flanders, trees, cut };
+const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share, flanders, trees, cut, resize };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

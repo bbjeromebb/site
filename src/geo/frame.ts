@@ -102,12 +102,14 @@ export class Frame {
     return fromLonLat(code, lon, lat);
   }
   private plane: Converter | null = null;
+  private get local(): Converter { return (this.plane ??= proj4('EPSG:4326', `+proj=tmerc +lat_0=${this.lat} +lon_0=${this.lon} +k=1 +x_0=0 +y_0=0 +ellps=WGS84 +units=m +no_defs`) as Converter); }
   /** Oost en noord in echte meter rond het midden. Het scènevlak zelf wijkt tot 0,2% af: goed om te tonen, niet om te meten. */
   metric(x: number, z: number): [number, number] {
-    this.plane ??= proj4('EPSG:4326', `+proj=tmerc +lat_0=${this.lat} +lon_0=${this.lon} +k=1 +x_0=0 +y_0=0 +ellps=WGS84 +units=m +no_defs`) as Converter;
-    const [e, n] = this.plane.forward(this.toLonLat(x, z));
+    const [e, n] = this.local.forward(this.toLonLat(x, z));
     return [e, n];
   }
+  /** Lengte en breedte uit oost en noord in echte meter. */
+  fromMetric(e: number, n: number): [number, number] { const [lon, lat] = this.local.inverse([e, n]); return [lon, lat]; }
   /** Omhullende van het gebied in een ander stelsel (hoeken en randmiddens). */
   bounds(code: string, margin = 0): Bounds {
     const h = this.half + margin;

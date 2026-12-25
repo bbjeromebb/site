@@ -44,6 +44,7 @@ export class Overlay {
     for (const s of [...this.labels.children] as Sprite[]) { s.material.map?.dispose(); s.material.dispose(); this.labels.remove(s); }
     for (const l of labels) { const s = plate(l.text, l.color); s.position.set(...l.at); this.labels.add(s); }
   }
+  set labelled(on: boolean) { this.labels.visible = on; }
   /** Houdt opschriften op schermgrootte en schuift ze omhoog waar ze elkaar zouden bedekken. */
   fit(viewer: Viewer): void {
     const taken: [number, number, number, number][] = [];

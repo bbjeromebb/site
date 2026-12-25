@@ -2,7 +2,7 @@ import { isTree } from '../scene/trees';
 import type { App } from '../app';
 import type { Measure, Variant, ViewPoint, Zone } from '../design/data';
 import { Design, type ToolKind } from '../design/design';
-import { ROOFS, type Roof, type Volume } from '../design/volume';
+import { ROOFS, type Hold, type Roof, type Volume } from '../design/volume';
 import { dialog, h, nl, numberField, select, textField, toggle } from './dom';
 
 type Part = Node | false;
@@ -66,11 +66,17 @@ export function volumesPanel(app: App): Part[] {
 export function volumePanel(app: App): Node[] {
   const d = app.design, q = d.selected!, f = d.figures(q), set = (patch: Partial<Volume>) => d.update(q, patch);
   const whole = (v: number, min: number, max: number) => Math.min(max, Math.max(min, Math.round(v)));
+  const round = (v: number) => Math.round(v * 100) / 100;
   const size = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
   return [
     h('div', { class: 'row head' }, h('h2', {}, q.name), icon('✕', 'Selectie sluiten', () => d.select(null))),
     h('p', { class: 'muted' }, `${d.owner(q)?.name} · schets`),
     h('dl', { class: 'facts' }, ([['Grondvlak', `${nl(f.footprint)} m²`], ['Omhullende', `${nl(f.length, 1)} × ${nl(f.width, 1)} m`], ['Totale hoogte', `${nl(f.height, 1)} m`], ['Bruto vloeroppervlakte', `${nl(f.floor)} m²`]] as const).flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
+    h('div', { class: 'grid2' },
+      numberField('Bouwbreedte, m', round(f.front), 0.1, (v) => d.resize(q, { width: size(v, 1, 1000) }), 1), numberField('Bouwdiepte, m', round(f.depth), 0.1, (v) => d.resize(q, { depth: size(v, 1, 1000) }), 1)),
+    select('Bij een andere breedte', d.hold, [['centre', 'Midden blijft liggen'], ['left', 'Linkerzijde blijft liggen'], ['right', 'Rechterzijde blijft liggen']], (v) => { d.hold = v as Hold; }),
+    button('Andere voorgevel kiezen', () => set({ front: ((q.front ?? 0) + 1) % q.ring.length })),
+    h('p', { class: 'muted' }, 'De voorgevel staat in het blauw en blijft op haar lijn. Links en rechts gezien vanaf de straat.'),
     h('div', { class: 'grid2' },
       numberField('Bouwlagen', q.floors, 1, (v) => set({ floors: whole(v, 1, 60) }), 1), numberField('Hoogte per laag, m', q.floorHeight, 0.1, (v) => set({ floorHeight: size(v, 2, 12) }), 2)),
     select('Dakvorm', q.roof, ROOFS, (v) => set({ roof: v as Roof })),

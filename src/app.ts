@@ -137,9 +137,9 @@ export class App {
     this.viewer.content.add(this.osmMesh.mesh, this.treeMesh.mesh, this.design.group);
     this.cap.visible = this.flood.visible = false;
     this.cap.name = 'snedevlak'; this.flood.name = 'waterpeil';
-    this.viewer.scene.add(this.plates, this.rain.lines, this.paths.group, this.cap, this.flood, this.screening.outline, this.twin, this.design.overlay.group, this.design.draft.group);
+    this.viewer.scene.add(this.plates, this.rain.lines, this.paths.group, this.cap, this.flood, this.screening.outline, this.twin, this.design.overlay.group, this.design.draft.group, this.design.sizes.group);
     this.viewer.onSide = (side) => this.dress(side);
-    this.viewer.onFrame = () => { this.design.overlay.fit(this.viewer); this.design.draft.fit(this.viewer); };
+    this.viewer.onFrame = () => { this.design.overlay.fit(this.viewer); this.design.draft.fit(this.viewer); this.design.fitSize(); };
     this.viewer.onMove = (e) => { this.pointer = this.mode === 'tool' ? e : null; };
     this.viewer.onTick = (dt) => this.tick(dt);
     this.viewer.onClick = (e) => void this.click(e);

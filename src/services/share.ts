@@ -115,7 +115,7 @@ export function cleanDesign(v: unknown): DesignData {
     const ring = positions(q.ring, 3);
     return ring && ring.length <= 500 ? {
       id: id(q.id, i), name: name(q.name, `Volume ${i + 1}`), ring: ring.map(([a, b]) => [a, b]), floors: Math.round(num(q.floors, 1, 60, 3)), floorHeight: num(q.floorHeight, 2, 12, 3), base: num(q.base, 0, 60, 0),
-      roof: one(q.roof, ROOFS.map(([k]) => k), 'flat'), roofHeight: num(q.roofHeight, 0.5, 40, 3), turn: Math.round(num(q.turn, 0, 3, 0)), color: color(q.color, '#e0a458'), replace: bool(q.replace, true),
+      roof: one(q.roof, ROOFS.map(([k]) => k), 'flat'), roofHeight: num(q.roofHeight, 0.5, 40, 3), turn: Math.round(num(q.turn, 0, 3, 0)), color: color(q.color, '#e0a458'), replace: bool(q.replace, true), front: Math.round(num(q.front, 0, 499, 0)),
     } : null;
   };
   const clean = {

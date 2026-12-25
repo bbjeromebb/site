@@ -3,7 +3,7 @@ import type { Ring } from '../src/data/osm';
 import { Frame } from '../src/geo/frame';
 import { emptyDesign, readDesign } from '../src/design/data';
 import { distances, fromGeometry, shapeOf } from '../src/design/distance';
-import { boundingRectangle, buildVolume, centroid, rectangle, signedArea, type Roof } from '../src/design/volume';
+import { boundingRectangle, buildVolume, centroid, facade, keepTurn, rectangle, signedArea, stretch, type Roof } from '../src/design/volume';
 
 /** Inhoud van een gesloten net; negatief als de vlakken naar binnen kijken. */
 function content(p: Float32Array): number {
@@ -19,6 +19,41 @@ const turned = (r: Ring, a: number): Ring => r.map(([x, z]) => [x * Math.cos(a) 
 const make = (ring: Ring, roof: Roof, extra = {}) => buildVolume(ring, { floors: 2, floorHeight: 3, base: 1, roof, roofHeight: 4, turn: 0, ...extra });
 // Grondvlak 160 m², gevels 6 m hoog vanaf 1 m.
 const BODY = 160 * 6;
+
+describe('bouwbreedte en bouwdiepte', () => {
+  const close = (a: Ring, b: Ring) => a.forEach((p, i) => { expect(p[0]).toBeCloseTo(b[i][0], 6); expect(p[1]).toBeCloseTo(b[i][1], 6); });
+  it('houdt de voorgevel op haar lijn en de gekozen zijde op haar plaats', () => {
+    // Voorgevel onderaan (zuid): wie ervoor staat kijkt naar het noorden, met links het westen.
+    const r: Ring = [[-10, 4], [10, 4], [10, -4], [-10, -4]];
+    expect(facade(r)).toMatchObject({ width: 20, depth: 8 });
+    close(stretch(r, 0, 1, 1.5, 'centre'), [[-10, 4], [10, 4], [10, -8], [-10, -8]]);
+    close(stretch(r, 0, 0.5, 1, 'centre'), [[-5, 4], [5, 4], [5, -4], [-5, -4]]);
+    close(stretch(r, 0, 0.5, 1, 'left'), [[-10, 4], [0, 4], [0, -4], [-10, -4]]);
+    close(stretch(r, 0, 0.5, 1, 'right'), [[0, 4], [10, 4], [10, -4], [0, -4]]);
+    expect(facade(r, 1)).toMatchObject({ width: 8, depth: 20 });
+  });
+  it('maakt een licht scheve rechthoek zuiver', () => {
+    const r: Ring = [[0, 0], [30, 0], [30.02, -12], [0.02, -12]], s = stretch(r, 0, 30 / facade(r).width, 1, 'centre');
+    expect(facade(s).width).toBeCloseTo(30, 6); expect(Math.abs(signedArea(s))).toBeCloseTo(360, 6);
+  });
+  it('geldt voor elke tekenrichting, gedraaid en als vrije vorm', () => {
+    const l: Ring = [[0, 0], [20, 0], [20, 8], [8, 8], [8, 20], [0, 20]];
+    for (const shape of [box, l]) for (const r of [shape, [...shape].reverse(), turned(shape, 0.7), turned(shape, 2.9)]) for (const front of [0, 1, 3]) {
+      const f = facade(r, front), g = facade(stretch(r, front, 1.4, 0.6, 'left'), front);
+      expect(g.width).toBeCloseTo(f.width * 1.4, 6); expect(g.depth).toBeCloseTo(f.depth * 0.6, 6);
+      expect(Math.abs(signedArea(stretch(r, front, 1.4, 0.6, 'left')))).toBeCloseTo(Math.abs(signedArea(r)) * 0.84, 5);
+    }
+  });
+  it('laat het dak dezelfde kant uit hellen als de diepte groter wordt dan de breedte', () => {
+    const top = (r: Ring, turn: number) => { const p = make(r, 'shed', { turn }).positions; let best = [0, -Infinity, 0]; for (let i = 0; i < p.length; i += 3) if (p[i + 1] > best[1] + 1e-4) best = [p[i], p[i + 1], p[i + 2]]; return best; };
+    const c = centroid(box), wide = stretch(box, 0, 1, 4, 'centre'), d = centroid(wide);
+    for (const turn of [0, 1, 2, 3]) {
+      const a = top(box, turn), b = top(wide, keepTurn(box, turn, wide)), i = turn % 2 ? 0 : 2;
+      expect(Math.sign(a[i] - c[i / 2])).toBe(Math.sign(b[i] - d[i / 2]));
+    }
+    expect(keepTurn(box, 0, wide) % 2).toBe(1); expect(keepTurn(box, 1, wide) % 2).toBe(0);
+  });
+});
 
 describe('bouwvolumes', () => {
   it.each<[Roof, number]>([['flat', 0], ['gable', 160 * 4 / 2], ['shed', 160 * 4 / 2], ['hip', 8 * 4 / 2 * 12 + 64 * 4 / 3]])('sluit het net van een dak: %s', (roof, extra) => {

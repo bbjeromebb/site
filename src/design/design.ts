@@ -9,20 +9,20 @@ import type { Geometry } from '../services/types';
 import { emptyDesign, loadDesign, storeDesign, type DesignData, type LonLat, type Measure, type Variant, type ViewPoint, type Zone } from './data';
 import { distances, fromGeometry, shapeOf, type Shape } from './distance';
 import { Overlay, type Label, type P3, type Path } from './overlay';
-import { boundingRectangle, buildVolume, centroid, eaves, rectangle, signedArea, totalHeight, type Volume } from './volume';
+import { boundingRectangle, buildVolume, centroid, eaves, facade, facadePoint, keepTurn, rectangle, signedArea, stretch, totalHeight, type Hold, type Volume } from './volume';
 
 export type ToolKind = 'polygon' | 'rectangle' | 'distance' | 'area' | 'note' | 'zone-point' | 'zone-line' | 'zone-area' | 'zone-feature' | 'copy' | 'cut';
 interface Spot { x: number; z: number; /** Hoogte boven het maaiveld. */ up: number }
 export interface Tool { kind: ToolKind; points: Spot[]; hover: Spot | null; /** Volume waarvan kopieën geplaatst worden. */ source?: Volume }
 export interface ZoneCount { title: string; inside: number; total: number; footprint?: number }
-export interface VolumeFigures { footprint: number; floor: number; height: number; length: number; width: number }
+export interface VolumeFigures { footprint: number; floor: number; height: number; length: number; width: number; /** Breedte langs de voorgevel en diepte haaks erop. */ front: number; depth: number }
 
 /** Punten nodig om af te ronden, en of de vorm gesloten is. Bij `exact` rondt het laatste punt zelf af. */
 const RULES: Record<ToolKind, { min: number; closed?: boolean; exact?: boolean }> = {
   polygon: { min: 3, closed: true }, rectangle: { min: 3, exact: true }, distance: { min: 2 }, area: { min: 3, closed: true }, note: { min: 1, exact: true },
   'zone-point': { min: 1, exact: true }, 'zone-line': { min: 2 }, 'zone-area': { min: 3, closed: true }, 'zone-feature': { min: 1, exact: true }, copy: { min: 1, exact: true }, cut: { min: 2, exact: true },
 };
-const INK = '#f2b84b', MEASURE = '#1f9e8f', CUT = '#d9480f';
+const INK = '#f2b84b', MEASURE = '#1f9e8f', CUT = '#d9480f', FRONT = '#1d5fd0';
 const ZONE_COLORS = ['#7b5cd6', '#d1495b', '#1b8a5a', '#c9731b', '#2f78c4'];
 const VARIANT_COLORS = ['#e0a458', '#6a9fb5', '#9bb868', '#c98bb9', '#b7a27d'];
 const uid = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -37,6 +37,10 @@ export class Design {
   readonly group = new Group();
   readonly overlay = new Overlay();
   readonly draft = new Overlay();
+  /** Breedte en diepte van het gekozen volume. */
+  readonly sizes = new Overlay();
+  /** Zijde die blijft liggen als de breedte wijzigt. */
+  hold: Hold = 'centre';
   /** Vraagt de gebruiker om tekst; null bij annuleren. */
   ask: (title: string, value: string) => Promise<string | null> = async () => null;
   onDraft: (() => void) | null = null;
@@ -105,8 +109,8 @@ export class Design {
   /** Volumes van een variant die binnen het gebied vallen. */
   volumes(id: string): Volume[] { return (this.variant(id)?.volumes ?? []).filter((q) => this.inside(q)); }
   figures(q: Volume): VolumeFigures {
-    const r = this.ring(q).map(([x, z]) => this.app.frame.metric(x, z)), a = Math.abs(signedArea(r)), box = boundingRectangle(r);
-    return { footprint: a, floor: a * q.floors, height: totalHeight(q), length: box.length, width: box.width };
+    const r = this.ring(q).map(([x, z]) => this.app.frame.metric(x, z)), a = Math.abs(signedArea(r)), box = boundingRectangle(r), f = facade(r, q.front);
+    return { footprint: a, floor: a * q.floors, height: totalHeight(q), length: box.length, width: box.width, front: f.width, depth: f.depth };
   }
   private ground(r: Ring): number { return Math.min(...r.map(([x, z]) => this.app.groundY(x, z))); }
   /** Onderkant op absoluut peil. */
@@ -135,6 +139,31 @@ export class Design {
     this.changed('built');
   }
   removeVolume(q: Volume): void { const v = this.owner(q); if (v) v.volumes = v.volumes.filter((x) => x !== q); if (this.selected === q) this.select(null); if (this.tool?.source === q) this.cancel(); this.changed('built'); }
+  /** Past bouwbreedte of bouwdiepte aan, in meter. De voorgevel blijft op haar lijn liggen. */
+  resize(q: Volume, to: { width?: number; depth?: number }): void {
+    const now = this.figures(q), before = this.ring(q), h = this.app.frame.half;
+    // Rekken gebeurt in echte meters, met de tweede as naar het zuiden zoals in de scène.
+    const real = before.map(([x, z]): [number, number] => { const [e, n] = this.app.frame.metric(x, z); return [e, -n]; });
+    const ring = stretch(real, q.front, (to.width ?? now.front) / now.front, (to.depth ?? now.depth) / now.depth, this.hold).map(([e, s]) => this.app.frame.fromMetric(e, -s));
+    const after: Ring = ring.map(([lon, lat]) => this.app.frame.toScene(lon, lat));
+    if (after.some(([x, z]) => Math.abs(x) > h || Math.abs(z) > h)) { this.app.notify('Met deze maat valt het volume deels buiten het gebied.', 'error'); this.app.refresh(); return; }
+    this.update(q, { ring, turn: keepTurn(before, q.turn, after) });
+  }
+  /** Maatlijnen langs de voorgevel en de zijkant van het gekozen volume. */
+  private drawSize(): void {
+    const q = this.selected, m = q && this.meshes.get(q.id);
+    if (!q || !m) { this.sizes.set([], []); return; }
+    const f = facade(this.placed(m), q.front), n = this.figures(q), at = (s: number, t: number): P3 => { const [x, z] = facadePoint(f, s, t); return this.lifted({ x, z, up: 0 }); };
+    this.sizes.set([{ points: [at(f.left, 0), at(f.right, 0)], color: FRONT }, { points: [at(f.right, f.near), at(f.right, f.far)], color: INK }],
+      [{ at: at((f.left + f.right) / 2, 0), text: `breedte ${dec(n.front)} m`, color: FRONT }, { at: at(f.right, (f.near + f.far) / 2), text: `diepte ${dec(n.depth)} m`, color: INK }]);
+  }
+  /** Van ver af zouden de opschriften het gebouw bedekken; dan blijven enkel de lijnen staan. */
+  fitSize(): void {
+    const q = this.selected, m = q && this.meshes.get(q.id);
+    if (!m) return;
+    const f = facade(m.userData.local as Ring, q.front);
+    this.sizes.labelled = Math.max(f.width, f.depth) / this.app.viewer.metresPerPixel(m.position) > 160; this.sizes.fit(this.app.viewer);
+  }
   update(q: Volume, patch: Partial<Volume>): void { Object.assign(q, patch); this.changed('built'); }
 
   select(q: Volume | null): void {
@@ -150,6 +179,7 @@ export class Design {
       const on = this.selected?.id === id, line = (m.children[0] as LineSegments).material as LineBasicMaterial;
       line.color.set(on ? '#c22f0b' : '#1c211f'); line.opacity = on ? 1 : 0.35;
     }
+    this.drawSize();
   }
 
   meshOf(id: string): Mesh | undefined { return this.meshes.get(id); }
@@ -181,11 +211,11 @@ export class Design {
     if (this.selected && !this.meshes.has(this.selected.id)) this.select(null);
     this.tone();
   }
-  settle(): void { for (const m of this.meshes.values()) m.position.y = this.ground(this.placed(m)) + this.app.builtLift; }
+  settle(): void { for (const m of this.meshes.values()) m.position.y = this.ground(this.placed(m)) + this.app.builtLift; this.drawSize(); }
   private free(m: Mesh): void { const l = m.children[0] as LineSegments; m.geometry.dispose(); (m.material as MeshStandardMaterial).dispose(); l.geometry.dispose(); (l.material as LineBasicMaterial).dispose(); this.group.remove(m); }
   private placed(m: Mesh): Ring { m.updateMatrix(); return (m.userData.local as Ring).map(([x, z]) => { const p = new Vector3(x, 0, z).applyMatrix4(m.matrix); return [p.x, p.z]; }); }
   /** Tijdens het slepen volgt het volume het maaiveld; bij loslaten ligt de nieuwe plek vast. */
-  drag(): void { const m = this.selected && this.meshes.get(this.selected.id); if (m) m.position.y = this.ground(this.placed(m)) + this.app.builtLift; }
+  drag(): void { const m = this.selected && this.meshes.get(this.selected.id); if (m) { m.position.y = this.ground(this.placed(m)) + this.app.builtLift; this.drawSize(); } }
   drop(): void {
     const q = this.selected, m = q && this.meshes.get(q.id);
     if (!q || !m) return;

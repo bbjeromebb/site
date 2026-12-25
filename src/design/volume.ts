@@ -12,6 +12,8 @@ export interface Volume {
   /** Kwartslagen waarmee het dak gedraaid is. */
   turn: number;
   color: string; replace: boolean;
+  /** Nummer van de zijde die als voorgevel geldt; zonder waarde de eerst getekende. */
+  front?: number;
 }
 export const eaves = (v: Volume) => v.base + v.floors * v.floorHeight;
 export const totalHeight = (v: Volume) => eaves(v) + (v.roof === 'flat' ? 0 : v.roofHeight);
@@ -31,6 +33,42 @@ export function rectangle(a: [number, number], b: [number, number], c: [number, 
   const dx = b[0] - a[0], dy = b[1] - a[1], l = Math.hypot(dx, dy) || 1, nx = -dy / l, ny = dx / l;
   const d = (c[0] - b[0]) * nx + (c[1] - b[1]) * ny;
   return [a, b, [b[0] + nx * d, b[1] + ny * d], [a[0] + nx * d, a[1] + ny * d]];
+}
+
+/** Zijde die op haar plaats blijft als de breedte wijzigt, gezien met het gezicht naar de voorgevel. */
+export type Hold = 'centre' | 'left' | 'right';
+/** Assen van een grondvlak vanaf de voorgevel: `u` loopt naar rechts, `v` naar achter. Maten in meter. */
+export interface Facade { o: [number, number]; u: [number, number]; v: [number, number]; left: number; right: number; near: number; far: number; width: number; depth: number }
+export function facade(r: Ring, front = 0): Facade {
+  const n = r.length;
+  let i = front % n;
+  for (let k = 0; k < n && Math.hypot(r[(i + 1) % n][0] - r[i][0], r[(i + 1) % n][1] - r[i][1]) < 1e-6; k++) i = (i + 1) % n;
+  const o = r[i], q = r[(i + 1) % n], dx = q[0] - o[0], dz = q[1] - o[1], k = (signedArea(r) > 0 ? 1 : -1) / (Math.hypot(dx, dz) || 1);
+  const v: [number, number] = [-dz * k, dx * k], u: [number, number] = [-v[1], v[0]];
+  const s = r.map((p) => (p[0] - o[0]) * u[0] + (p[1] - o[1]) * u[1]), t = r.map((p) => (p[0] - o[0]) * v[0] + (p[1] - o[1]) * v[1]);
+  const left = Math.min(...s), right = Math.max(...s), near = Math.min(...t), far = Math.max(...t);
+  return { o, u, v, left, right, near, far, width: right - left, depth: far - near };
+}
+export const facadePoint = (f: Facade, s: number, t: number): [number, number] => [f.o[0] + f.u[0] * s + f.v[0] * t, f.o[1] + f.u[1] * s + f.v[1] * t];
+/** Rekt een grondvlak in de breedte en de diepte. De voorgevel blijft op haar lijn, een vrije vorm behoudt haar verhoudingen. */
+export function stretch(r: Ring, front: number | undefined, wide: number, deep: number, hold: Hold): Ring {
+  const f = facade(r, front), c = hold === 'left' ? f.left : hold === 'right' ? f.right : (f.left + f.right) / 2;
+  // Een getekende rechthoek is door de kaartprojectie tot 0,1 graad scheef. Hier krijgt ze zuivere hoeken, zodat breedte maal diepte klopt.
+  const square = r.length === 4 && Math.abs(Math.abs(signedArea(r)) / (f.width * f.depth) - 1) < 0.005, snap = (v: number, a: number, b: number) => (!square ? v : Math.abs(v - a) < Math.abs(v - b) ? a : b);
+  return r.map(([x, z]) => {
+    const s = snap((x - f.o[0]) * f.u[0] + (z - f.o[1]) * f.u[1], f.left, f.right), t = snap((x - f.o[0]) * f.v[0] + (z - f.o[1]) * f.v[1], f.near, f.far);
+    return facadePoint(f, c + (s - c) * wide, t * deep);
+  });
+}
+/** Richting waarin het dak helt. */
+function slopeOf(r: Ring, turn: number): [number, number] {
+  const o = boundingRectangle(r), s = turn % 4 > 1 ? -1 : 1;
+  return turn % 2 ? [o.ux * s, o.uz * s] : [-o.uz * s, o.ux * s];
+}
+/** Kwartslag die het dak dezelfde kant uit laat hellen, ook als de lange zijde van het grondvlak wisselt. */
+export function keepTurn(before: Ring, turn: number, after: Ring): number {
+  const [x, z] = slopeOf(before, turn), fit = (t: number) => { const [a, b] = slopeOf(after, t); return a * x + b * z; };
+  return [0, 1, 2, 3].reduce((best, t) => (fit(t) > fit(best) + 1e-9 ? t : best), 0);
 }
 
 interface Plane { a: number; b: number; c: number }
