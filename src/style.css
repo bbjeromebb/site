@@ -54,7 +54,7 @@ output,dd,.ramp,.swatches,.credits{font-family:"IBM Plex Mono",monospace;font-si
 .sub{display:flex;flex-direction:column;gap:9px;padding:10px;background:var(--bg);border-radius:var(--r);font-size:13px}
 .feature pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.5 "IBM Plex Mono",monospace;margin:4px 0 0;max-height:220px;overflow:auto}
 .seg{display:flex;gap:4px}.seg button{flex:1 1 auto;padding:7px 6px;font-size:13px}
-.rail{position:fixed;z-index:15;right:calc(var(--right) + 12px);top:68px;display:flex;flex-direction:column;gap:4px;width:76px}.rail button{padding:5px;font-size:12.5px}
+.rail{position:fixed;z-index:15;right:calc(var(--right) + 12px);top:68px;display:flex;flex-direction:column;gap:4px;width:76px;max-height:calc(100dvh - 90px);overflow-y:auto;scrollbar-width:none}.rail>*{flex:none}.cuts{display:flex;flex-direction:column;gap:4px}.rail button{padding:5px;font-size:12.5px}
 .cut{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 4px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);font-size:12px}.cut input{writing-mode:vertical-lr;direction:rtl;height:130px;width:22px}
 .legend{position:fixed;z-index:15;left:calc(var(--left) + 14px);bottom:calc(32px + var(--timeline,0px));width:270px;padding:10px 12px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r)}.legend strong small{display:inline;margin-left:6px;font-weight:400}
 .ramp{display:flex;justify-content:space-between;padding-top:16px;margin:6px 0 4px;background:var(--ramp) top/100% 11px no-repeat}
@@ -99,7 +99,8 @@ body.presenting :is(.top,.nav,.strip,.panel,.rail,.timeline,.legend){display:non
   body{--dock:48vh}body.left-closed.right-closed{--dock:56px}
   body[data-phase=model] #scene{inset:56px 0 calc(var(--dock) + 22px + var(--timeline,0px))}.credits,.legend{left:0;right:0;bottom:var(--dock);width:auto}.legend{bottom:calc(var(--dock) + 24px + var(--timeline,0px));left:8px;right:92px}
   .timeline{left:0;right:0;bottom:calc(var(--dock) + 22px);padding:6px 10px;gap:6px}.period{grid-template-columns:1fr;gap:2px}.tag{font-size:12px;max-width:38vw;overflow:hidden;text-overflow:ellipsis}
-  .rail{right:8px}.strip{display:none}
+  /* De kolom met zichten is te lang naast het paneel: de snede krijgt een eigen kolom. */
+  .rail{right:8px;overflow:visible}.cuts{position:absolute;top:0;right:80px;width:76px}.cut input{height:100px}.strip{display:none}
   .nav{top:auto;width:100%;height:56px;flex-direction:row;padding:3px 4px;border:0;border-top:1px solid var(--line)}.nav button,.nav .narrow{display:flex;flex:1;min-width:0;gap:1px;padding:4px 0;font-size:10.5px}
   body[data-phase=model] .left,.right{left:0;top:auto;bottom:56px;height:calc(var(--dock) - 56px);width:100%;border:0;border-top:1px solid var(--line)}.right{padding:12px}.right .paneltop{top:-12px;margin:-12px -12px 0}
   body:not(.right-closed) .left{visibility:hidden}

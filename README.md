@@ -39,6 +39,7 @@ npm run dev
 | Kaartbestanden | GeoJSON en shapefile (zip) |
 | Analyse | Helling, oriëntatie, kromming, ruwheid, relatieve ligging, natheidsindex, laagtes, afstroming, afstroomgebied, waterpeil, zonuren |
 | Zichten | Perspectief, axonometrie, plan, snede, lagen uiteen |
+| Vrije snede | Zelf een lijn A-B trekken in het plan, ze evenwijdig verschuiven en van beide kanten bekijken |
 | Export | GLB, OBJ, STL, DXF, SVG, GeoTIFF, GeoJSON, PNG, laser-SVG |
 | Export per kaartlaag | Elke toegevoegde laag apart naar DXF (Lambert 72) of pdf (A4 of A3 op schaal, met schaalbalk, bron en legende) |
 | Beeld delen | Link die camera, lagen, stijl, zon, analyse, variant en metingen overneemt, zonder server |
@@ -107,6 +108,7 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 - Een opgeladen model hoort bij elke toestand, of bij een gekozen variant.
 - De schuiflijn vergelijkt twee varianten of twee periodes, niet allebei tegelijk. Een historische kaart kan wel onder twee varianten liggen.
 - Een export (GLB, OBJ, STL, DXF, SVG, GeoJSON) bevat de variant links van de schuiflijn. Metingen, notities en opschriften van zones gaan enkel mee in een PNG.
+- Een eigen snedelijn blijft op haar plek liggen en gaat mee in het projectbestand, een gedeelde link en een standpunt in snede. De snede loopt door het hele model; het zicht zoomt in op het stuk tussen A en B. Gebouwen zijn hol: enkel het terrein krijgt een gevuld snijvlak.
 - Afstandszones zijn gemeten in vogelvlucht. Een gebouw telt mee zodra een deel ervan in de zone ligt. Wat buiten het model valt, is niet geteld.
 - Een zone rond een laag neemt de objecten van dat moment over en volgt latere wijzigingen in de laag niet.
 - Meten gebeurt in een lokale projectie rond het midden van het gebied, met een afwijking onder 0,1% tegenover Lambert 72.

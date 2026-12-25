@@ -15,6 +15,7 @@ const HINTS: Record<ToolKind, string> = {
   polygon: 'Klik de hoekpunten van het grondvlak aan. Klik op het eerste punt om te sluiten.', rectangle: 'Klik twee punten voor een gevel en een derde punt voor de diepte.',
   distance: 'Klik de punten van de lijn aan. Klik nogmaals op het laatste punt om te stoppen.', area: 'Klik de hoekpunten van het vlak aan. Klik op het eerste punt om te sluiten.', note: 'Klik op de plek van de notitie.',
   'zone-point': 'Klik op het punt waarrond de zone ligt.', 'zone-line': 'Klik de punten van de lijn aan. Klik nogmaals op het laatste punt om te stoppen.', 'zone-area': 'Klik de hoekpunten van het vlak aan. Klik op het eerste punt om te sluiten.', 'zone-feature': 'Klik op een gebouw of op een object uit een zichtbare vectorlaag.',
+  cut: 'Klik het begin (A) en het einde (B) van de snede aan. A komt links in beeld.',
   copy: 'Klik waar de kopie moet komen. Klik opnieuw voor nog een kopie.',
 };
 

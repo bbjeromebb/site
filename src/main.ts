@@ -1,3 +1,4 @@
+import { compass, sectionOf } from './scene/section';
 import '@fontsource/ibm-plex-sans/latin-400.css';
 import '@fontsource/ibm-plex-sans/latin-500.css';
 import '@fontsource/ibm-plex-sans/latin-600.css';
@@ -395,11 +396,22 @@ function legendContent(): Node[] {
   return out;
 }
 
+/** Snede verschuiven, zelf een lijn trekken, van de andere kant bekijken. */
+function cutControls(): Node[] {
+  const own = app.cutLine, { min, max, value } = app.slide;
+  const length = own && app.frame.metric(...own.a).reduce((t, v, i) => t + (v - app.frame.metric(...own.b)[i]) ** 2, 0) ** 0.5;
+  return [
+    h('label', { class: 'cut' }, h('span', {}, compass(app.sectionLine)), h('input', { type: 'range', min, max, step: 1, value, 'aria-label': 'Plaats van de snede', oninput: (e: Event) => app.slideSection(Number((e.target as HTMLInputElement).value)) }), length !== null && h('span', {}, 'A-B', h('br'), `${nl(length, 0)} m`)),
+    h('button', { title: 'Trek zelf een snedelijn in het plan', onclick: () => app.drawCut() }, own ? 'Nieuwe lijn' : 'Trek lijn'),
+    h('button', { title: 'Bekijk de snede van de andere kant', onclick: () => { const s = app.sectionLine; app.setCut(sectionOf(s.b, s.a)); } }, 'Keer om'),
+    ...(own ? [h('button', { title: 'Terug naar de snede van west naar oost', onclick: () => app.setCut(null) }, 'Wis lijn')] : []),
+  ];
+}
 function railContent(): Node[] {
   const views: [ViewKind, string][] = [['persp', 'Persp'], ['axo', 'Axo'], ['plan', 'Plan'], ['section', 'Snede']];
   return [...views.map(([k, t]) => h('button', { 'aria-pressed': String(app.viewer.kind === k), onclick: () => app.setView(k) }, t)),
     h('button', { onclick: () => app.setView(app.viewer.kind) }, 'Centreer'),
-    ...(app.viewer.kind === 'section' ? [h('label', { class: 'cut' }, h('span', {}, 'Z ↔ N'), h('input', { type: 'range', min: -98, max: 98, step: 1, value: -app.section, 'aria-label': 'Plaats van de snede', oninput: (e: Event) => { app.section = -Number((e.target as HTMLInputElement).value); app.updateSection(); } }))] : [])];
+    ...(app.viewer.kind === 'section' ? [h('div', { class: 'cuts' }, cutControls())] : [])];
 }
 
 const divider = swipe(app), hint = drawBar(app), guest = sharedBar(app);

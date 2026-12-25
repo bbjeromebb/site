@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, CanvasTexture, DoubleSide, FrontSide, Group, Mesh, MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, SRGBColorSpace, Sprite, SpriteMaterial, Vector3, type Intersection, type Object3D } from 'three';
+import { chord, depth, sectionOf, slideRange, slideTo, type Section } from './scene/section';
 import { catchment, colorize, derive, hydrology, legendFor, streams, sunHours, type AnalysisKind, type Hydrology, type Legend } from './geo/analysis';
 import { autoInterval, buildContours, type Contour } from './geo/contours';
 import { DHMV_DSM, DHMV_SOURCE, DHMV_WCS, heightfieldFromGeoTiff, inFlanders, loadTerrarium, loadWcs, type WcsConfig } from './geo/elevation';
@@ -116,7 +117,9 @@ export class App {
   basin: { mask: Uint8Array; area: number } | null = null;
   /** Punt in lengte en breedte waarvoor het afstroomgebied bepaald is. */
   basinAt: [number, number] | null = null;
+  /** Plaats van de snede van west naar oost, als er geen eigen lijn is. */
   section = 0;
+  private cutMarks: '' | 'lijn' | 'letters' = '';
   playing = false;
   private abort = new AbortController();
   private infoAbort = new AbortController();
@@ -167,7 +170,7 @@ export class App {
       if (signal.aborted) return;
       this.raw = flatHeightfield(s.size);
       this.notify(`Hoogtedata: ${message(e)} Het terrein is vlak weergegeven.`, 'error');
-    }).then(() => { if (!signal.aborted) { this.ready = true; this.plant(); this.rebuildTerrain(); if (moved || !this.framed) { this.viewer.frameArea(s.size, this.height); this.framed = true; } const { landing } = this; this.landing = null; landing?.(); } });
+    }).then(() => { if (!signal.aborted) { this.ready = true; this.plant(); this.rebuildTerrain(); if (moved || !this.framed) { this.aim(); this.viewer.frameArea(s.size, this.height); this.framed = true; } const { landing } = this; this.landing = null; landing?.(); } });
     const surface = inFlanders(s.lon, s.lat) && !this.surface
       ? loadWcs(DHMV_DSM, this.frame, Math.min(1601, s.size + 1), signal).then((d) => { if (!signal.aborted) this.surface = d; }).catch((e) => { if (!signal.aborted) this.notify(`Oppervlaktemodel: ${message(e)} Gebouwhoogtes worden geschat.`); })
       : Promise.resolve();
@@ -839,22 +842,59 @@ export class App {
   // Zicht -------------------------------------------------------------------
 
   setView(kind: ViewKind): void {
+    if (kind === 'section' && this.design.tool?.kind === 'cut') this.design.cancel();
+    this.aim();
     this.viewer.view(kind, this.settings.size, this.height + this.builtLift);
     this.updateSection(); this.updateSun(); this.changed();
   }
+  /** Zelf getrokken snede; null als er geen is of als haar midden buiten dit gebied ligt. */
+  get cutLine(): Section | null {
+    const c = this.design.data.cut, { half } = this.frame;
+    if (!c) return null;
+    const s = sectionOf(this.frame.toScene(...c[0]), this.frame.toScene(...c[1]));
+    return Math.abs(s.mid[0]) < half && Math.abs(s.mid[1]) < half ? s : null;
+  }
+  /** De snede in gebruik; zonder eigen lijn een van west naar oost door het hele gebied. */
+  get sectionLine(): Section { const h = this.frame.half, z = (this.section / 100) * h; return this.cutLine ?? sectionOf([-h, z], [h, z]); }
+  private aim(): void { const s = this.cutLine; this.viewer.cut = s && { line: s, ground: this.groundY(...s.mid) }; }
+  /** Bewaart een snedelijn. De camera kijkt er meteen recht op als het zicht op snede staat. */
+  setCut(s: Section | null, view = true): void {
+    this.design.data.cut = s && [this.frame.toLonLat(...s.a), this.frame.toLonLat(...s.b)];
+    this.design.store();
+    if (view) this.setView('section'); else this.updateSection();
+  }
+  /** Grenzen en plaats van de schuif, in procent van de halve gebiedszijde. */
+  get slide(): { min: number; max: number; value: number } {
+    const s = this.sectionLine, { half } = this.frame, [lo, hi] = slideRange(s, half * 0.98), k = 100 / half;
+    return { min: Math.ceil(lo * k), max: Math.floor(hi * k), value: Math.round(depth(s) * k) };
+  }
+  slideSection(v: number): void {
+    const s = this.cutLine;
+    if (s) this.setCut(slideTo(s, (v / 100) * this.frame.half), false); else { this.section = -v; this.updateSection(); }
+  }
+  /** Trekt een nieuwe snedelijn in het plan; daarna opent de snede vanzelf. */
+  drawCut(): void {
+    if (this.design.tool?.kind === 'cut') { this.design.cancel(); return; }
+    this.setView('plan'); this.design.start('cut');
+  }
   updateSection(): void {
-    const on = this.viewer.kind === 'section';
-    const z = (this.section / 100) * this.frame.half;
-    this.viewer.setSection(on ? z : null);
+    const on = this.viewer.kind === 'section', s = this.sectionLine, { half } = this.frame;
+    this.viewer.setSection(on ? s : null);
     this.cap.visible = on;
+    // De snedelijn staat in het plan als lijn A-B en in de snede als twee letters.
+    const marks = this.cutLine ? (on ? 'letters' : 'lijn') : '';
+    if (marks || this.cutMarks) { this.cutMarks = marks; this.design.redraw(); }
     for (const m of [this.osmMesh, this.osmTwin, ...this.layers.flatMap((l) => [l.mesh, l.twin].filter((x) => x !== undefined))]) { m.mesh.material.side = on ? DoubleSide : FrontSide; m.mesh.material.needsUpdate = true; }
     if (!on) return;
-    const n = this.hf.n, pos: number[] = [], bottom = -this.viewer.terrain.thickness;
-    const at = (i: number): [number, number] => { const x = (i / (n - 1) - 0.5) * this.settings.size; return [x, this.groundY(x, z)]; };
-    for (let i = 0; i < n - 1; i++) { const [a, ya] = at(i), [b, yb] = at(i + 1); pos.push(a, bottom, z, b, bottom, z, b, yb, z, a, bottom, z, b, yb, z, a, ya, z); }
+    const pos: number[] = [], bottom = -this.viewer.terrain.thickness, ends = chord(s, half);
+    if (ends) {
+      const [p, q] = ends, n = Math.max(1, Math.ceil(Math.hypot(q[0] - p[0], q[1] - p[1]) / this.hf.step));
+      const at = (i: number): [number, number, number] => { const x = p[0] + ((q[0] - p[0]) * i) / n, z = p[1] + ((q[1] - p[1]) * i) / n; return [x, this.groundY(x, z), z]; };
+      for (let i = 0; i < n; i++) { const [a, ya, za] = at(i), [b, yb, zb] = at(i + 1); pos.push(a, bottom, za, b, bottom, zb, b, yb, zb, a, bottom, za, b, yb, zb, a, ya, za); }
+    }
     const g = new BufferGeometry(); g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
     this.cap.geometry.dispose(); this.cap.geometry = g;
-    this.cap.position.z = -this.settings.size * 0.0002;
+    this.cap.position.set(s.look[0], 0, s.look[1]).multiplyScalar(this.settings.size * 0.0002);
     (this.cap.material as MeshBasicMaterial).color.set(THEMES[this.settings.theme].block).multiplyScalar(0.8);
     this.viewer.invalidate();
   }

@@ -3,6 +3,7 @@ import { BufferAttribute, BufferGeometry, DoubleSide, Group, LineBasicMaterial, 
 import type { App, LayerState } from '../app';
 import { pointInRing, type Building, type Ring } from '../data/osm';
 import type { DrapePart } from '../scene/drape';
+import { sectionOf } from '../scene/section';
 import { selfIntersects } from '../screening/area';
 import type { Geometry } from '../services/types';
 import { emptyDesign, loadDesign, storeDesign, type DesignData, type LonLat, type Measure, type Variant, type ViewPoint, type Zone } from './data';
@@ -10,7 +11,7 @@ import { distances, fromGeometry, shapeOf, type Shape } from './distance';
 import { Overlay, type Label, type P3, type Path } from './overlay';
 import { boundingRectangle, buildVolume, centroid, eaves, rectangle, signedArea, totalHeight, type Volume } from './volume';
 
-export type ToolKind = 'polygon' | 'rectangle' | 'distance' | 'area' | 'note' | 'zone-point' | 'zone-line' | 'zone-area' | 'zone-feature' | 'copy';
+export type ToolKind = 'polygon' | 'rectangle' | 'distance' | 'area' | 'note' | 'zone-point' | 'zone-line' | 'zone-area' | 'zone-feature' | 'copy' | 'cut';
 interface Spot { x: number; z: number; /** Hoogte boven het maaiveld. */ up: number }
 export interface Tool { kind: ToolKind; points: Spot[]; hover: Spot | null; /** Volume waarvan kopieën geplaatst worden. */ source?: Volume }
 export interface ZoneCount { title: string; inside: number; total: number; footprint?: number }
@@ -19,9 +20,9 @@ export interface VolumeFigures { footprint: number; floor: number; height: numbe
 /** Punten nodig om af te ronden, en of de vorm gesloten is. Bij `exact` rondt het laatste punt zelf af. */
 const RULES: Record<ToolKind, { min: number; closed?: boolean; exact?: boolean }> = {
   polygon: { min: 3, closed: true }, rectangle: { min: 3, exact: true }, distance: { min: 2 }, area: { min: 3, closed: true }, note: { min: 1, exact: true },
-  'zone-point': { min: 1, exact: true }, 'zone-line': { min: 2 }, 'zone-area': { min: 3, closed: true }, 'zone-feature': { min: 1, exact: true }, copy: { min: 1, exact: true },
+  'zone-point': { min: 1, exact: true }, 'zone-line': { min: 2 }, 'zone-area': { min: 3, closed: true }, 'zone-feature': { min: 1, exact: true }, copy: { min: 1, exact: true }, cut: { min: 2, exact: true },
 };
-const INK = '#f2b84b', MEASURE = '#1f9e8f';
+const INK = '#f2b84b', MEASURE = '#1f9e8f', CUT = '#d9480f';
 const ZONE_COLORS = ['#7b5cd6', '#d1495b', '#1b8a5a', '#c9731b', '#2f78c4'];
 const VARIANT_COLORS = ['#e0a458', '#6a9fb5', '#9bb868', '#c98bb9', '#b7a27d'];
 const uid = (p: string) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
@@ -204,7 +205,14 @@ export class Design {
     this.app.mode = 'tool';
     this.drawDraft(); this.app.refresh();
   }
-  cancel(): void { if (!this.tool) return; this.tool = null; if (this.app.mode === 'tool') this.app.mode = 'select'; this.drawDraft(); this.app.refresh(); }
+  cancel(): void {
+    const t = this.tool;
+    if (!t) return;
+    this.tool = null; if (this.app.mode === 'tool') this.app.mode = 'select';
+    this.drawDraft(); this.app.refresh();
+    // Wie het trekken van een snede afbreekt, komt terug in de snede waar hij vertrok.
+    if (t.kind === 'cut' && this.app.ready && this.app.viewer.kind === 'plan') this.app.setView('section');
+  }
   undo(): void { this.tool?.points.pop(); this.drawDraft(); this.app.refresh(); }
   get canFinish(): boolean { const t = this.tool; return Boolean(t) && !RULES[t!.kind].exact && t!.points.length >= RULES[t!.kind].min; }
 
@@ -238,6 +246,7 @@ export class Design {
     }
     // Kopiëren gaat door tot de gebruiker stopt, zodat een reeks gebouwen vlot geplaatst is.
     if (t.kind === 'copy') { const [at] = t.points; t.points = []; this.placeCopy(t.source!, at); return; }
+    if (t.kind === 'cut') { this.tool = null; this.app.mode = 'select'; this.drawDraft(); this.app.setCut(sectionOf(r[0], r[1])); return; }
     const lonLat = r.map(([x, z]): LonLat => this.app.frame.toLonLat(x, z));
     this.cancel();
     if (t.kind === 'polygon' || t.kind === 'rectangle') { this.addVolume(r); return; }
@@ -260,7 +269,7 @@ export class Design {
     if (r.length < 2) return '';
     const l = r.reduce((s, p, i) => s + (i ? Math.hypot(p[0] - r[i - 1][0], p[1] - r[i - 1][1]) : 0), 0), last = r[r.length - 1], before = r[r.length - 2];
     if (t.kind === 'rectangle' && r.length === 4) return `${dec(Math.hypot(r[1][0] - r[0][0], r[1][1] - r[0][1]))} × ${dec(Math.hypot(r[2][0] - r[1][0], r[2][1] - r[1][1]))} m`;
-    return [`zijde ${dec(Math.hypot(last[0] - before[0], last[1] - before[1]))} m`, r.length > 2 && (RULES[t.kind].closed ? `oppervlakte ${dec(Math.abs(signedArea(r)))} m²` : `samen ${dec(l)} m`)].filter(Boolean).join(' · ');
+    return [`${t.kind === 'cut' ? 'lengte' : 'zijde'} ${dec(Math.hypot(last[0] - before[0], last[1] - before[1]))} m`, r.length > 2 && (RULES[t.kind].closed ? `oppervlakte ${dec(Math.abs(signedArea(r)))} m²` : `samen ${dec(l)} m`)].filter(Boolean).join(' · ');
   }
   private lifted(p: Spot): P3 { return [p.x, this.app.groundY(p.x, p.z) + p.up + this.app.builtLift + 0.05, p.z]; }
   /** Draadmodel van de kopie onder de muis: grondvlak, dakrand en ribben. */
@@ -335,7 +344,22 @@ export class Design {
       const [x, y] = app.frame.toScene(z.geometry.coordinates[0], z.geometry.coordinates[1]);
       if (this.within({ x, z: y })) labels.push({ at: this.lifted({ x, z: y, up: 0 }), text: `${z.name}\n${dec(z.radius, 0)} m vogelvlucht`, color: z.color });
     }
+    this.cutMarks(paths, labels);
     this.overlay.set(paths, labels);
+  }
+  /** Eigen snedelijn: in het plan een lijn met de kijkrichting aan beide einden, in de snede enkel de letters. */
+  private cutMarks(paths: Path[], labels: Label[]): void {
+    const s = this.app.cutLine, h = this.app.frame.half;
+    if (!s) return;
+    const inside = ([x, z]: [number, number]) => Math.abs(x) <= h && Math.abs(z) <= h, front = this.app.viewer.kind === 'section', tick = Math.min(h * 0.06, s.length * 0.12);
+    const at = ([x, z]: [number, number], ahead: number): P3 => this.lifted({ x: x + s.look[0] * ahead, z: z + s.look[1] * ahead, up: 0 });
+    // Net achter het snijvlak, anders valt de letter zelf weg.
+    for (const [p, text] of [[s.a, 'A'], [s.b, 'B']] as const) if (inside(p)) labels.push({ at: at(p, front ? h * 0.002 : 0), text, color: CUT });
+    if (front) return;
+    const n = Math.min(200, Math.max(1, Math.ceil(s.length / (h / 125)))), line: P3[] = [];
+    for (let i = 0; i <= n; i++) { const p: [number, number] = [s.a[0] + ((s.b[0] - s.a[0]) * i) / n, s.a[1] + ((s.b[1] - s.a[1]) * i) / n]; if (inside(p)) line.push(at(p, 0)); }
+    paths.push({ points: line, color: CUT });
+    for (const p of [s.a, s.b]) if (inside(p)) paths.push({ points: [at(p, 0), at(p, tick)], color: CUT });
   }
 
   // Afstandszones -----------------------------------------------------------
@@ -452,7 +476,7 @@ export class Design {
   land(p: ViewPoint['pose']): void { this.app.viewer.fly(this.pose(p, false), this.app.settings.size, 0); }
   addView(): ViewPoint {
     const { settings: s, viewer, section } = this.app;
-    const v: ViewPoint = { id: uid('s'), name: `Standpunt ${this.data.views.length + 1}`, pose: this.pose(viewer.pose, true), date: s.date, time: s.time, section, variant: this.data.active, compare: this.comparing ? this.data.other : null, split: s.era.split };
+    const v: ViewPoint = { id: uid('s'), name: `Standpunt ${this.data.views.length + 1}`, pose: this.pose(viewer.pose, true), date: s.date, time: s.time, section, variant: this.data.active, compare: this.comparing ? this.data.other : null, split: s.era.split, cut: viewer.kind === 'section' ? this.data.cut : null };
     this.data.views.push(v); this.changed('list');
     return v;
   }
@@ -470,6 +494,8 @@ export class Design {
       this.select(null); this.changed();
     }
     if (other !== null) app.settings.era.split = v.split;
+    // Enkel een snedezicht brengt zijn lijn mee; andere standpunten laten de huidige lijn staan.
+    if (v.pose.kind === 'section') { data.cut = v.cut ?? null; this.store(); }
     app.viewer.fly(this.pose(v.pose, false), app.settings.size, seconds);
     app.updateSection(); app.updateSun(); app.save(); app.refresh();
   }

@@ -724,8 +724,41 @@ async function trees() {
   await page.close();
 }
 
+/** Zelf een snede trekken, verschuiven, omkeren en bewaren. */
+async function cut() {
+  const { page, at, click, open } = await planView();
+  const rail = page.locator('.rail'), slider = page.getByLabel('Plaats van de snede'), box = await page.locator('#scene canvas').boundingBox();
+  const shot = async (n) => { await page.screenshot({ path: `${out}${n}.png` }); return (await page.screenshot({ clip: { ...box, width: box.width - 100 } })).toString('base64'); };
+  const says = async (t) => { await rail.locator('.cut', { hasText: t }).waitFor({ timeout: 8000 }); return true; };
+  await rail.getByRole('button', { name: 'Snede' }).click(); check('snede start van west naar oost', await says('Z ↔ N'));
+  await page.waitForTimeout(400); const plain = await shot('38-snede-vast');
+  await rail.getByRole('button', { name: 'Trek lijn' }).click(); await page.locator('.hint', { hasText: 'begin (A)' }).waitFor();
+  await page.keyboard.press('Escape'); check('afbreken keert terug naar de snede', await says('Z ↔ N'));
+  await rail.getByRole('button', { name: 'Trek lijn' }).click(); await page.waitForTimeout(400);
+  await click(-200, 200); await page.mouse.move(...at(200, -200)); await page.waitForTimeout(300);
+  const live = await page.locator('.hint output').innerText(); check('lengte tijdens het trekken', /^lengte 5[67]\d,\d m$/.test(live), live);
+  await click(200, -200); await says('ZO ↔ NW'); await page.waitForTimeout(500);
+  const text = await rail.innerText(); check('lijn van zuidwest naar noordoost', /ZO ↔ NW/.test(text) && /A-B\s+5[67]\d m/.test(text), text.replace(/\s+/g, ' '));
+  const own = await shot('39-snede-eigen'); check('beeld toont de eigen snede', own !== plain);
+  await slider.evaluate((e) => { e.value = '30'; e.dispatchEvent(new Event('input')); }); await page.waitForTimeout(400);
+  check('snede schuift evenwijdig', (await shot('40-snede-verschoven')) !== own && /ZO ↔ NW/.test(await rail.innerText()));
+  await rail.getByRole('button', { name: 'Keer om' }).click(); await page.waitForTimeout(400); check('snede omgekeerd', (await says('NW ↔ ZO')) && (await slider.inputValue()) === '-30', await slider.inputValue());
+  await shot('41-snede-omgekeerd');
+  await rail.getByRole('button', { name: 'Plan' }).click(); await page.waitForTimeout(400); await shot('42-snede-plan');
+  await open('Context'); const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Project bewaren' }).click()]); await d.saveAs(`${out}snede.json`);
+  await rail.getByRole('button', { name: 'Snede' }).click(); await rail.getByRole('button', { name: 'Wis lijn' }).click();
+  check('gewist: opnieuw west-oost', (await says('Z ↔ N')) && (await page.getByRole('button', { name: 'Wis lijn' }).count()) === 0);
+  await page.waitForTimeout(400); check('beeld weer zoals in het begin', (await shot('43-snede-gewist')) === plain);
+  await page.locator('#project').setInputFiles(`${out}snede.json`); await page.waitForTimeout(500); await idle(page);
+  await rail.getByRole('button', { name: 'Snede' }).click(); await rail.getByRole('button', { name: 'Wis lijn' }).waitFor({ timeout: 20000 }); check('snede uit projectbestand', /NW ↔ ZO/.test(await rail.innerText()));
+  await page.setViewportSize({ width: 390, height: 844 }); await page.waitForTimeout(500);
+  const low = await rail.getByRole('button', { name: 'Wis lijn' }).boundingBox(), scene = await page.locator('#scene').boundingBox(); await page.screenshot({ path: `${out}44-snede-gsm.png` });
+  check('gsm: snedeknoppen vrij van het paneel', low.y + low.height <= scene.y + scene.height && low.x >= 0, `${Math.round(low.y + low.height)} / ${Math.round(scene.y + scene.height)}`);
+  await page.close();
+}
+
 const only = process.argv[2];
-const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share, flanders, trees };
+const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share, flanders, trees, cut };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

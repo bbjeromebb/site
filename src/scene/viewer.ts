@@ -4,6 +4,7 @@ import {
 } from 'three';
 import { MapControls } from 'three/examples/jsm/controls/MapControls.js';
 import { TransformControls } from 'three/examples/jsm/controls/TransformControls.js';
+import type { Section } from './section';
 import { Terrain } from './terrain';
 
 export type ViewKind = 'persp' | 'axo' | 'plan' | 'section';
@@ -30,6 +31,8 @@ export class Viewer {
   onMove: ((e: PointerEvent) => void) | null = null;
   private flight: { from: Pose; to: Pose; t: number; seconds: number } | null = null;
   private span = 1000;
+  /** Snede voor het zicht 'section', met het maaiveld in haar midden; null kijkt van zuid naar noord. */
+  cut: { line: Section; ground: number } | null = null;
   private framed: number | null = null;
   readonly renderer: WebGLRenderer;
   readonly controls: MapControls;
@@ -197,6 +200,8 @@ export class Viewer {
     this.controls.enableRotate = !flat;
     this.controls.minPolarAngle = 0;
     this.controls.maxPolarAngle = kind === 'section' ? Math.PI / 2 : Math.PI / 2 - 0.02;
+    // In een snede moet op en neer slepen het beeld verschuiven, niet de camera naar achter of voor.
+    this.controls.screenSpacePanning = kind === 'section';
     this.controls.target.set(0, height / 2, 0);
     const aspect = this.persp.aspect;
     if (kind === 'persp') {
@@ -204,20 +209,27 @@ export class Viewer {
       this.persp.position.set(-d * 0.62, d * 0.85, d * 0.98);
     } else {
       this.span = kind === 'axo' ? size * 1.45 : kind === 'plan' ? size * 1.12 : (size * 1.1) / Math.max(1, aspect);
+      const cut = kind === 'section' ? this.cut : null;
+      // Marge voor de letters A en B naast de knoppen.
+      if (cut) this.span = (Math.max(cut.line.length, 20) * 1.35) / Math.max(1, aspect);
       this.ortho.zoom = 1;
       const d = size * 3;
       if (kind === 'axo') this.ortho.position.set(-d * 0.55, d * 0.65, d * 0.55);
       else if (kind === 'plan') this.ortho.position.set(0, d, 0.01);
-      else this.ortho.position.set(0, height / 2, d);
+      else if (cut) {
+        // Een korte snede toont niet de hele hoogte van het model: dan telt het maaiveld ter plaatse.
+        const { mid: [x, z], look: [lx, lz] } = cut.line, y = this.span > height * 1.2 ? height / 2 : cut.ground + this.span * 0.12;
+        this.controls.target.set(x, y, z); this.ortho.position.set(x - lx * d, y, z - lz * d);
+      } else this.ortho.position.set(0, height / 2, d);
     }
     this.project(aspect);
     this.controls.update();
     this.invalidate();
   }
 
-  /** Verticale snede: alles ten zuiden van z wordt weggesneden. */
-  setSection(z: number | null): void {
-    this.renderer.clippingPlanes = z === null ? [] : [new Plane(new Vector3(0, 0, -1), z)];
+  /** Verticale snede: alles tussen de kijker en de lijn wordt weggesneden. */
+  setSection(s: Section | null): void {
+    this.renderer.clippingPlanes = s ? [new Plane(new Vector3(s.look[0], 0, s.look[1]), -(s.mid[0] * s.look[0] + s.mid[1] * s.look[1]))] : [];
     this.invalidate();
   }
 
@@ -239,7 +251,8 @@ export class Viewer {
   pick(e: PointerEvent, objects: Object3D[]): Intersection | null {
     const r = this.renderer.domElement.getBoundingClientRect();
     this.ray.setFromCamera(new Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1), this.camera);
-    return this.ray.intersectObjects(objects.filter((o) => o.visible), true)[0] ?? null;
+    // Wat de snede wegsnijdt, is niet zichtbaar en dus ook niet aanklikbaar.
+    return this.ray.intersectObjects(objects.filter((o) => o.visible), true).find((i) => this.renderer.clippingPlanes.every((p) => p.distanceToPoint(i.point) > -1e-3)) ?? null;
   }
   pickPlane(e: PointerEvent): Vector3 | null {
     this.pick(e, []);

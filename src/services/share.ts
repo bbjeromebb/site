@@ -1,5 +1,5 @@
 import { defaults, type App, type Settings } from '../app';
-import { emptyDesign, readDesign, type DesignData, type Measure, type ViewPoint, type Zone } from '../design/data';
+import { readCut, emptyDesign, readDesign, type DesignData, type Measure, type ViewPoint, type Zone } from '../design/data';
 import { ROOFS, type Volume } from '../design/volume';
 import { THEMES } from '../scene/drape';
 import type { Pose } from '../scene/viewer';
@@ -119,11 +119,11 @@ export function cleanDesign(v: unknown): DesignData {
     } : null;
   };
   const clean = {
-    active: r.active, other: r.other, compare: r.compare, showMeasures: bool(r.showMeasures, true),
+    active: r.active, other: r.other, cut: readCut(r.cut), compare: r.compare, showMeasures: bool(r.showMeasures, true),
     variants: items(r.variants, 26).map((x, i) => ({ id: id(x.id, i), name: name(x.name, `Variant ${i + 1}`), color: color(x.color, '#e0a458'), volumes: items(x.volumes, 500).map(volume).filter((q) => q !== null), removed: ids(x.removed) })),
     measures: items(r.measures, 500).map((m, i): Measure => ({ id: id(m.id, i), kind: one(m.kind, ['distance', 'area', 'note'] as const, 'note'), points: (Array.isArray(m.points) ? m.points : []).slice(0, 500).filter((p): p is [number, number, number] => triple(p) && position(p)), text: str(m.text, MAX_SETTINGS_TEXT) ?? '' })),
     zones: items(r.zones, 100).map((z, i) => ({ id: id(z.id, i), name: name(z.name, 'Zone'), source: str(z.source) ?? '', geometry: readGeometry(z.geometry), radius: num(z.radius, 1, 5000, 400), color: color(z.color, '#7b5cd6'), visible: bool(z.visible, true) })).filter((z) => z.geometry) as Zone[],
-    views: items(r.views, 200).map((x, i) => ({ id: id(x.id, i), name: name(x.name, `Standpunt ${i + 1}`), pose: readPose(x.pose), date: date(x.date, defaults().date), time: num(x.time, 0, 24, 12), section: num(x.section, -100, 100, 0), variant: str(x.variant, 40) ?? '', compare: x.compare === null ? null : str(x.compare, 40) ?? (x.compare === '' ? '' : null), split: num(x.split, 0, 1, 0.5) })).filter((x) => x.pose) as ViewPoint[],
+    views: items(r.views, 200).map((x, i) => ({ id: id(x.id, i), name: name(x.name, `Standpunt ${i + 1}`), pose: readPose(x.pose), date: date(x.date, defaults().date), time: num(x.time, 0, 24, 12), section: num(x.section, -100, 100, 0), variant: str(x.variant, 40) ?? '', compare: x.compare === null ? null : str(x.compare, 40) ?? (x.compare === '' ? '' : null), split: num(x.split, 0, 1, 0.5), cut: readCut(x.cut) })).filter((x) => x.pose) as ViewPoint[],
   };
   return readDesign({ ...emptyDesign(), ...clean });
 }
