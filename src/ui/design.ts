@@ -1,3 +1,4 @@
+import { isTree } from '../scene/trees';
 import type { App } from '../app';
 import type { Measure, Variant, ViewPoint, Zone } from '../design/data';
 import { Design, type ToolKind } from '../design/design';
@@ -49,7 +50,10 @@ export function volumesPanel(app: App): Part[] {
     Boolean(v?.volumes.length) && h('ul', { class: 'list' }, v!.volumes.map((q) => h('li', { class: d.selected === q ? 'active' : '' },
       h('button', { class: 'link', disabled: !d.inside(q), onclick: () => d.select(q) }, q.name, h('small', {}, d.inside(q) ? Design.describe(q) : elsewhere)), h('button', { class: 'icon', title: 'Kopiëren en plaatsen', 'aria-label': `${q.name} kopiëren`, 'aria-pressed': String(d.tool?.source === q), disabled: !d.inside(q), onclick: () => d.startCopy(q) }, '⧉'), icon('✕', `${q.name} verwijderen`, () => d.removeVolume(q))))),
     Boolean(total?.a) && h('p', { class: 'muted' }, `Samen ${nl(total!.a)} m² grondvlak en ${nl(total!.b)} m² vloer. Bruto, zonder zolder of kelder.`),
-    Boolean(v?.removed.length) && button(`${v!.removed.length} gesloopte ${v!.removed.length === 1 ? 'gebouw' : 'gebouwen'} terugzetten`, () => d.restoreBuildings(), 'quiet'),
+    ...[false, true].map((trees) => {
+      const n = v?.removed.filter((id) => isTree(id) === trees).length ?? 0, [one, many] = trees ? ['gerooide boom', 'gerooide bomen'] : ['gesloopte gebouw', 'gesloopte gebouwen'];
+      return n > 0 && button(`${n} ${n === 1 ? one : many} terugzetten`, () => d.restoreRemoved(trees), 'quiet');
+    }),
     h('div', { class: 'buttons' }, button('Nieuwe variant', () => d.addVariant()), v ? button('Variant kopiëren', () => d.addVariant(v)) : ''),
     Boolean(v) && h('details', {}, h('summary', {}, `${v!.name} aanpassen`), h('div', { class: 'content tight' }, textField('Naam', v!.name, (t) => { v!.name = t; d.changed('list'); }), remove(app, v, 'Variant verwijderen', () => d.removeVariant(v!)))),
     variants.length > 0 && toggle('Vergelijken met een schuiflijn', d.comparing, (on) => d.setCompare(on), 'Versleep de lijn in het model'),

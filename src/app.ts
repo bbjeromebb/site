@@ -15,7 +15,7 @@ import { annotate } from './scene/annotate';
 import { readDesign, type DesignData } from './design/data';
 import { Design } from './design/design';
 import { RainFlow, SunPaths } from './scene/live';
-import { MAX as MAX_TREES, plantTrees, random, TreeMesh, type Tree } from './scene/trees';
+import { isTree, MAX as MAX_TREES, plantTrees, random, treeId, TreeMesh, treesAt, type Tree } from './scene/trees';
 import { sunPosition } from './scene/sun';
 import { Viewer, type ViewKind } from './scene/viewer';
 import { Screening, type Part, type Scope } from './screening/screening';
@@ -79,6 +79,8 @@ export class App {
   hidden = new Set<string>();
   edits: Record<string, number> = {};
   selection: Selection | null = null;
+  /** Aangeklikte boom. */
+  tree: Tree | null = null;
   activeModel: ModelItem | null = null;
   info: InfoResult | null = null;
   mode: 'select' | 'place' | 'study' | 'tool' = 'select';
@@ -156,7 +158,7 @@ export class App {
       // Opgeladen gebouwen blijven op hun geografische plek staan.
       for (const m of this.models) { const [lon, lat] = previous.toLonLat(m.object.position.x, m.object.position.z); const [x, z] = this.frame.toScene(lon, lat); m.object.position.x = x; m.object.position.z = z; }
       this.surface = null; this.sourceNote = ''; this.heights.clear(); this.design.cancel(); this.design.select(null); this.screening.reset(); this.era.reset();
-      this.osm = this.grb = null; if (!this.landing) this.preferGrb = false; this.osmDate = null; this.trees = []; this.selection = null; this.info = null; this.basin = null;
+      this.osm = this.grb = null; if (!this.landing) this.preferGrb = false; this.osmDate = null; this.trees = []; this.selection = this.tree = null; this.info = null; this.basin = null;
       for (const l of this.layers) { l.raster = undefined; l.features = undefined; this.dropMesh(l); }
     }
     this.save();
@@ -281,6 +283,7 @@ export class App {
   /** Bomen uit de Groenkaart met de hoogte uit de lidar, en uit OpenStreetMap waar die de bron is. */
   private plant(): void {
     const d = this.osm;
+    this.tree = null;
     if (!d) { this.trees = []; return; }
     const rest = plantTrees(d, this.frame.half), { surface } = this;
     const height = surface && this.canMeasure ? (x: number, z: number) => surface.sample(x, z) - this.raw.sample(x, z) : null;
@@ -406,8 +409,8 @@ export class App {
     for (const m of this.models) m.object.visible = this.inVariant(m, data.active);
     const fill = (mesh: BuildingMesh, trees: TreeMesh, variant: string) => {
       mesh.update(this.visibleBuildings(variant), this.groundY, this.absoluteY, color, this.selection?.building.id ?? null, tints);
-      const prints = this.prints(variant);
-      trees.update(this.settings.trees ? this.trees.filter((t) => !prints.some((f) => pointInRing(t.x, t.z, f))) : [], this.groundY, THEMES[this.settings.theme].tree);
+      const prints = this.prints(variant), gone = treesAt(this.trees, [...this.hidden, ...(this.design.variant(variant)?.removed ?? [])], (lon, lat) => this.frame.toScene(lon, lat));
+      trees.update(this.settings.trees ? this.trees.filter((t) => !gone.has(t) && !prints.some((f) => pointInRing(t.x, t.z, f))) : [], this.groundY, THEMES[this.settings.theme].tree, this.tree);
     };
     fill(this.osmMesh, this.treeMesh, data.active);
     if (comparing) fill(this.osmTwin, this.treeTwin, data.other);
@@ -417,7 +420,17 @@ export class App {
     this.viewer.invalidate();
   }
   hideSelected(): void { if (this.selection) { this.hidden.add(this.selection.building.id); this.selection = null; this.rebuildBuildings(); this.changed(); } }
-  restoreHidden(): void { this.hidden.clear(); this.rebuildBuildings(); this.changed(); }
+  /** Zet verborgen gebouwen of verborgen bomen terug. */
+  restoreHidden(trees = false): void { for (const id of [...this.hidden]) if (isTree(id) === trees) this.hidden.delete(id); this.rebuildBuildings(); this.changed(); }
+  hiddenCount(trees: boolean): number { let n = 0; for (const id of this.hidden) if (isTree(id) === trees) n++; return n; }
+  /** Verbergt de aangeklikte boom, overal of enkel in de actieve variant. */
+  removeTree(inVariant: boolean): void {
+    if (!this.tree) return;
+    const id = treeId(...this.frame.toLonLat(this.tree.x, this.tree.z));
+    this.tree = null;
+    if (inVariant) { this.design.removeBuilding(id); return; }
+    this.hidden.add(id); this.rebuildBuildings(); this.changed();
+  }
   setHeight(value: number): void { if (this.selection && value > 0) { this.edits[this.selection.building.id] = value; this.selection.building = { ...this.selection.building, height: value, estimated: false }; this.rebuildBuildings(); } }
 
   // Opgeladen bestanden ------------------------------------------------------
@@ -491,7 +504,7 @@ export class App {
   }
   activate(item: ModelItem | null): void {
     this.activeModel = item;
-    this.selection = null;
+    this.selection = this.tree = null;
     if (item) { this.design.select(null); this.viewer.gizmo.attach(item.object); this.setGizmo('translate'); } else { if (!this.design.selected) this.viewer.gizmo.detach(); if (this.mode === 'place') this.mode = 'select'; }
     this.viewer.invalidate(); this.changed();
   }
@@ -867,11 +880,11 @@ export class App {
 
   private pointer: PointerEvent | null = null;
   /** Wat er onder de muis ligt, zoals die kant van het beeld getoond wordt. */
-  private hit(e: PointerEvent): Intersection | null {
+  private hit(e: PointerEvent, trees = false): Intersection | null {
     const side = this.viewer.sideOf(e);
     this.dress(side);
-    const twins = this.twin.visible ? this.twin.children.filter((m) => m !== this.treeTwin.mesh) : [];
-    const hit = this.viewer.pick(e, [this.osmMesh.mesh, ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : [])), ...twins, ...this.models.map((m) => m.object), ...this.design.all, this.viewer.terrain.surface]);
+    const twins = this.twin.visible ? this.twin.children.filter((m) => trees || m !== this.treeTwin.mesh) : [];
+    const hit = this.viewer.pick(e, [this.osmMesh.mesh, ...(trees ? [this.treeMesh.mesh] : []), ...this.layers.flatMap((l) => (l.mesh ? [l.mesh.mesh] : [])), ...twins, ...this.models.map((m) => m.object), ...this.design.all, this.viewer.terrain.surface]);
     this.dress(null);
     return hit;
   }
@@ -887,9 +900,11 @@ export class App {
       this.mode = 'select'; this.rebuildBuildings(); this.changed();
       return;
     }
-    const hit = this.hit(e);
+    // Bij meten, tekenen en doorlichten telt de plek onder de bomen; enkel bij het aanwijzen telt de boom zelf.
+    const hit = this.hit(e, this.mode === 'select');
     if (this.mode === 'tool') { if (hit) await this.design.click(hit); return; }
     if (this.mode === 'study') { if (hit) await this.screening.click(hit.point.x, hit.point.z); return; }
+    this.tree = null;
     if (!hit) { this.design.select(null); this.selection = null; this.info = null; if (this.activeModel) this.activate(null); this.rebuildBuildings(); this.changed(); return; }
     const mesh = hit.object as Mesh;
     const model = this.models.find((m) => m.id === mesh.userData.modelId);
@@ -898,6 +913,13 @@ export class App {
     const volume = this.design.volumeOf(mesh);
     if (volume) { this.design.select(volume); this.rebuildBuildings(); return; }
     this.design.select(null);
+    const wood = [this.treeMesh, this.treeTwin].find((t) => t.mesh === mesh);
+    if (wood) {
+      this.selection = null; this.tree = wood.find(hit.faceIndex ?? -1);
+      this.rebuildBuildings();
+      await this.inspect(this.tree ? new Vector3(this.tree.x, hit.point.y, this.tree.z) : hit.point);
+      return;
+    }
     const owner = mesh === this.osmTwin.mesh ? { mesh: this.osmTwin, source: '' } : mesh === this.osmMesh.mesh ? { mesh: this.osmMesh, source: '' } : this.layers.flatMap((l) => [{ mesh: l.mesh, source: l.config.title }, { mesh: l.twin, source: l.config.title }]).find((l) => l.mesh?.mesh === mesh);
     const range = owner?.mesh?.find(hit.faceIndex ?? -1);
     this.selection = range ? { type: 'building', building: range.building, source: owner!.source || this.sourceOf(range.building) } : null;

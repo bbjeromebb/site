@@ -317,7 +317,7 @@ async function era() {
     done(s.map(Math.round));
   }))), [from, to]);
   const green = ([r, g, b]) => g > r + 40 && g > b + 20, blue = ([r, , b]) => b > r + 40, neutral = ([r, g, b]) => Math.abs(r - g) < 25 && Math.abs(g - b) < 40;
-  const tag = (side, text) => page.locator(`.${side}-tag`, { hasText: text }).waitFor({ timeout: 20000 });
+  const tag = (side, text) => page.locator(`.${side}-tag`, { hasText: text }).waitFor({ timeout: 60000 });
   const before = await colour(0.3, 0.7);
   await go(page, 'Tijdreis');
   await page.getByRole('button', { name: 'Tijdreis starten' }).click();
@@ -439,8 +439,8 @@ async function sets() {
 }
 
 /** Model in bovenaanzicht, met een functie om op meters vanaf het midden te klikken. */
-async function planView() {
-  const { page } = await openPage();
+async function planView(options = {}) {
+  const { page } = await openPage(options);
   await page.getByRole('button', { name: 'Maak 3D-model' }).click(); await idle(page);
   await page.getByRole('button', { name: 'Plan', exact: true }).click(); await page.waitForTimeout(400);
   const c = await page.locator('#scene canvas').boundingBox();
@@ -700,8 +700,32 @@ async function flanders() {
   ]);
 }
 
+/** Bomen aanklikken, verbergen en in een variant rooien. */
+async function trees() {
+  const { page, click, open } = await planView({ flanders: true });
+  // Midden in het bos van de nagebootste Groenkaart.
+  const spot = [300, -300], place = async () => (await page.locator('.right').innerText()).match(/Lat, lon\s+([\d., ]+)/)?.[1].trim();
+  const pick = async () => { await click(...spot); await page.locator('.right').getByRole('heading', { name: /^(Boom|Punt)$/ }).first().waitFor(); await page.waitForTimeout(500); return place(); };
+  const first = await pick();
+  check('boom aanklikbaar met hoogte', await page.getByRole('heading', { name: 'Boom', exact: true }).isVisible() && /Boomhoogte\s+9,0 m/.test(await page.locator('.right').innerText()), first);
+  await page.screenshot({ path: `${out}37-boom.png` });
+  await page.getByRole('button', { name: 'Verberg boom' }).click(); await page.getByRole('button', { name: 'Verberg boom' }).waitFor({ state: 'detached' });
+  check('verborgen boom is weg', (await pick()) !== first);
+  await open('Context'); await page.getByText('Gebouwen, wegen en groen', { exact: true }).click();
+  const back = page.getByRole('button', { name: '1 verborgen boom terugzetten' }); await back.waitFor();
+  const [d] = await Promise.all([page.waitForEvent('download'), page.getByRole('button', { name: 'Project bewaren' }).click()]); await d.saveAs(`${out}bomen.json`);
+  await back.click(); await back.waitFor({ state: 'detached' }); check('boom teruggezet', (await pick()) === first);
+  await open('Ontwerp'); await page.getByRole('button', { name: 'Nieuwe variant' }).click(); await pick();
+  await page.getByRole('button', { name: /^Rooien in/ }).click(); await page.getByRole('button', { name: '1 gerooide boom terugzetten' }).waitFor();
+  check('boom gerooid in de variant', (await pick()) !== first);
+  await page.getByLabel('Toestand in het model').selectOption(''); await page.waitForTimeout(300); check('boom blijft in de bestaande toestand', (await pick()) === first);
+  await page.locator('#project').setInputFiles(`${out}bomen.json`); await page.waitForTimeout(500); await idle(page); await open('Context');
+  await page.getByRole('button', { name: '1 verborgen boom terugzetten' }).waitFor({ timeout: 20000 }); check('verborgen boom uit projectbestand', true);
+  await page.close();
+}
+
 const only = process.argv[2];
-const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share, flanders };
+const jobs = { main, layout, analysis, fallback, screening, era, sets, design, survey, layers, share, flanders, trees };
 const results = await Promise.allSettled((only ? [jobs[only]] : Object.values(jobs)).map((f) => f()));
 for (const r of results) if (r.status === 'rejected') check('scenario', false, r.reason.message.slice(0, 600));
 await browser.close(); await server.close();

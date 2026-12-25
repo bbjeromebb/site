@@ -4,7 +4,7 @@ import type { Volume } from './volume';
 
 export type LonLat = [number, number];
 /** Grondvlakken staan in lengte en breedte, zodat ze op hun plek blijven als het gebied verschuift. */
-export interface Variant { id: string; name: string; color: string; volumes: Volume[]; /** Bestaande gebouwen die in deze variant verdwijnen. */ removed: string[] }
+export interface Variant { id: string; name: string; color: string; volumes: Volume[]; /** Bestaande gebouwen en bomen die in deze variant verdwijnen. */ removed: string[] }
 export interface Measure { id: string; kind: 'distance' | 'area' | 'note'; /** Lengte, breedte en hoogte boven het maaiveld. */ points: [number, number, number][]; text: string }
 export interface Zone { id: string; name: string; source: string; geometry: Geometry; radius: number; color: string; visible: boolean }
 /** Camerastand; hoogtes staan op absoluut peil. */

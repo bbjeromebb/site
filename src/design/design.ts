@@ -1,3 +1,4 @@
+import { isTree } from '../scene/trees';
 import { BufferAttribute, BufferGeometry, DoubleSide, Group, LineBasicMaterial, LineSegments, Mesh, MeshStandardMaterial, Vector3, type Intersection } from 'three';
 import type { App, LayerState } from '../app';
 import { pointInRing, type Building, type Ring } from '../data/osm';
@@ -93,7 +94,7 @@ export class Design {
     this.changed();
   }
   removeBuilding(id: string): void { const v = this.active; if (v && !v.removed.includes(id)) { v.removed.push(id); this.changed('built'); } }
-  restoreBuildings(): void { if (this.active) { this.active.removed = []; this.changed('built'); } }
+  restoreRemoved(trees: boolean): void { if (this.active) { this.active.removed = this.active.removed.filter((id) => isTree(id) !== trees); this.changed('built'); } }
 
   // Volumes -----------------------------------------------------------------
 

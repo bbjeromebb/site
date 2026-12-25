@@ -107,7 +107,7 @@ export function readSettings(v: unknown): Settings {
   };
 }
 /** Nummers van gebouwen: uit OpenStreetMap, het GRB of een kaartlaag in dezelfde link. */
-const ids = (v: unknown) => (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === 'string' && x.length < 200 && /^(way|relation|grb|@\d+)\//.test(x)).slice(0, 5000);
+const ids = (v: unknown) => (Array.isArray(v) ? v : []).filter((x): x is string => typeof x === 'string' && x.length < 200 && /^(way|relation|grb|boom|@\d+)\//.test(x)).slice(0, 5000);
 
 export function cleanDesign(v: unknown): DesignData {
   const r = record(v), name = (x: unknown, other: string) => str(x, 80) ?? other, id = (x: unknown, i: number) => str(x, 40) ?? `x${i}`;

@@ -33,21 +33,50 @@ export function plantTrees(osm: OsmData, half: number): Tree[] {
   return out;
 }
 
+/** Een boom heeft geen nummer in de bron: zijn plaats is zijn naam, op een decimeter na. */
+export const treeId = (lon: number, lat: number): string => `boom/${lon.toFixed(6)},${lat.toFixed(6)}`;
+export const isTree = (id: string): boolean => id.startsWith('boom/');
+/**
+ * Zoekt de bomen die bij de namen horen. Een ander kader verschuift het raster en dus de bomen soms wat;
+ * daarom telt de dichtste boom binnen twee meter.
+ */
+export function treesAt(trees: Tree[], ids: Iterable<string>, toScene: (lon: number, lat: number) => [number, number]): Set<Tree> {
+  const out = new Set<Tree>();
+  for (const id of ids) {
+    const m = /^boom\/(-?[\d.]+),(-?[\d.]+)$/.exec(id);
+    if (!m) continue;
+    const [x, z] = toScene(+m[1], +m[2]);
+    let best: Tree | null = null, near = 2;
+    for (const t of trees) {
+      if (Math.abs(t.x - x) > near || Math.abs(t.z - z) > near) continue;
+      const d = Math.hypot(t.x - x, t.z - z);
+      if (d < near) { near = d; best = t; }
+    }
+    if (best) out.add(best);
+  }
+  return out;
+}
+
 const crown = new IcosahedronGeometry(1, 1).getAttribute('position').array;
 const trunk = new CylinderGeometry(0.02, 0.03, 0.4, 5, 1, true).toNonIndexed().getAttribute('position').array;
 
+const PER = (crown.length + trunk.length) / 3;
+
 export class TreeMesh {
+  private shown: Tree[] = [];
   readonly mesh = new Mesh(new BufferGeometry(), new MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }));
   constructor() { this.mesh.name = 'bomen'; this.mesh.castShadow = this.mesh.receiveShadow = true; }
 
-  update(trees: Tree[], y: (x: number, z: number) => number, color: string): void {
-    const per = (crown.length + trunk.length) / 3;
-    const pos = new Float32Array(trees.length * per * 3), col = new Float32Array(pos.length);
-    const leaf = new Color(color), wood = new Color('#8b7560'), c = new Color();
+  /** De boom achter een driehoek van het geheel. */
+  find(face: number): Tree | null { return this.shown[Math.floor((face * 3) / PER)] ?? null; }
+  update(trees: Tree[], y: (x: number, z: number) => number, color: string, selected: Tree | null = null): void {
+    this.shown = trees;
+    const pos = new Float32Array(trees.length * PER * 3), col = new Float32Array(pos.length);
+    const leaf = new Color(color), wood = new Color('#8b7560'), marked = new Color('#e4572e'), c = new Color();
     let p = 0;
     trees.forEach((t, i) => {
       const g = y(t.x, t.z), w = t.crown ?? t.height * 0.27, shade = 0.88 + ((i * 37) % 25) / 100;
-      c.copy(leaf).multiplyScalar(shade);
+      if (t === selected) c.copy(marked); else c.copy(leaf).multiplyScalar(shade);
       for (let k = 0; k < crown.length; k += 3, p += 3) {
         pos[p] = t.x + crown[k] * w; pos[p + 1] = g + t.height * 0.64 + crown[k + 1] * t.height * 0.36; pos[p + 2] = t.z + crown[k + 2] * w;
         col[p] = c.r; col[p + 1] = c.g; col[p + 2] = c.b;

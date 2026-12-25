@@ -4,7 +4,7 @@ import { addressText, grbToOsm, wayKind } from '../src/data/grb';
 import { sourceFor } from '../src/app';
 import type { Building, OsmData } from '../src/data/osm';
 import { Frame } from '../src/geo/frame';
-import { random } from '../src/scene/trees';
+import { random, treeId, TreeMesh, treesAt, type Tree } from '../src/scene/trees';
 import { codeNames, legendCodes } from '../src/services/legend';
 import { readSettings, readView } from '../src/services/share';
 
@@ -86,4 +86,22 @@ describe('legende met namen', () => {
     expect(legendCodes({ Legend: [{ rules: [rule('0100', 'woongebied')] }] })).toBeNull(); expect(legendCodes({ Legend: [{ rules: [{ title: 'Alles' }] }] })).toBeNull(); expect(legendCodes('x')).toBeNull();
   });
   it('kiest de meest voorkomende naam', () => expect([...codeNames([{ legende: '0100', svnaam: 'woongebieden' }, { legende: '0100', svnaam: 'woongebieden' }, { legende: '0100', svnaam: 'x' }, { legende: '0200' }])]).toEqual([['0100', 'woongebieden']]));
+});
+
+describe('bomen verbergen', () => {
+  const f = new Frame(3.26, 50.82, 400), tree = (x: number, z: number): Tree => ({ x, z, height: 10, mapped: true, measured: true });
+  const to = (lon: number, lat: number) => f.toScene(lon, lat), trees = [tree(0, 0), tree(3, 0), tree(50, -50)];
+  it('vindt de boom terug, ook als het raster wat verschuift', () => {
+    const id = treeId(...f.toLonLat(3, 0));
+    expect([...treesAt(trees, [id, 'grb/GBG.1'], to)]).toEqual([trees[1]]);
+    expect([...treesAt(trees, [treeId(...f.toLonLat(50.9, -50.6))], to)]).toEqual([trees[2]]);
+    expect(treesAt(trees, [treeId(...f.toLonLat(20, 20)), 'boom/x'], to).size).toBe(0);
+  });
+  it('koppelt een driehoek aan de juiste boom', () => {
+    const m = new TreeMesh(); m.update(trees, () => 0, '#00ff00', trees[2]);
+    const faces = m.mesh.geometry.getAttribute('position').count / 3;
+    expect([m.find(0), m.find(faces / 3), m.find(faces - 1), m.find(faces)]).toEqual([...trees, null]);
+    const c = m.mesh.geometry.getAttribute('color'); expect(c.getX(c.count - c.count / 3)).toBeGreaterThan(c.getY(c.count - c.count / 3));
+  });
+  it('gaat mee in een gedeelde link', () => expect(readView({ v: 1, settings: { lat: 50.8, lon: 3.2, size: 500 }, pose: { kind: 'persp', position: [0, 100, 100], target: [0, 0, 0], zoom: 1 }, layers: [], hidden: ['boom/3.264512,50.824512'], edits: {}, design: {} })?.hidden).toEqual(['boom/3.264512,50.824512']));
 });

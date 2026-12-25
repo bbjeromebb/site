@@ -21,6 +21,7 @@ npm run dev
 | Hoogte | Digitaal Hoogtemodel Vlaanderen II via WCS, wereldwijde terugval (Terrain Tiles), eigen WCS of GeoTIFF |
 | Gebouwen, wegen en water | In Vlaanderen uit het GRB en het Wegenregister, daarbuiten uit OpenStreetMap; ook te kiezen in Context |
 | Bomen en groen | In Vlaanderen uit de Groenkaart 2024, met boomhoogte uit lidar |
+| Bomen verbergen | Klik op een boom om die te verbergen, of enkel in een variant te rooien; ook bewaard in project en gedeelde link |
 | Adres | Klik op een GRB-gebouw toont de adressen in dat gebouw |
 | Gebouwhoogte | In Vlaanderen gemeten uit lidar (oppervlaktemodel min terreinmodel, 90e percentiel), elders uit OpenStreetMap |
 | Eigen gebouwen | IFC, GLB/glTF, OBJ + MTL, DAE, FBX, STL, PLY, 3DS, 3MF, CityJSON, CityGML |
@@ -77,6 +78,7 @@ Modellen met Lambert 72, Lambert 2008, UTM 31N of RD-coördinaten, of een IFC me
 
 - Een boom in het model is een afgeleide plaats, geen ingemeten boom. De app zet er een op elke top in de lidar binnen hoog groen (hoger dan 3 m) en vult de rest op. In dicht bos klopt het aantal bomen dus niet.
 - De lidar is ouder dan de Groenkaart. Bomen die sindsdien groeiden, krijgen een geschatte hoogte van 5 tot 9 m; gemeten bomen kunnen nu hoger zijn. Het paneel toont beide aantallen.
+- Een verborgen boom wordt herkend aan zijn plaats. In een ander kader kan een boom iets verschuiven; de app neemt dan de dichtste binnen 2 m.
 - Boven 6000 bomen staat een boom met een grotere kruin voor een groepje.
 - Aan de grens vult OpenStreetMap enkel het deel aan dat de Groenkaart niet indeelt. In Brussel en buiten Vlaanderen is OpenStreetMap de enige bron.
 - Antwoordt het GRB niet, dan neemt OpenStreetMap over. Antwoordt de Groenkaart niet, dan blijven gebouwen en wegen staan en volgt er een nieuwe poging.

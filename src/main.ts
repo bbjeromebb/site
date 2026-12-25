@@ -207,7 +207,7 @@ function studyPanel(): (Node | false)[] {
 }
 
 function contextPanel(): Node[] {
-  const hiddenCount = app.hidden.size;
+  const hiddenCount = app.hiddenCount(false), hiddenTrees = app.hiddenCount(true);
   return [
     section('Eigen 3D-gebouwen', true,
       app.models.length ? h('ul', { class: 'list' }, app.models.map((m) => h('li', { class: app.activeModel === m ? 'active' : '' },
@@ -226,7 +226,8 @@ function contextPanel(): Node[] {
       toggle('Gebouwen', s().buildings, (v) => { s().buildings = v; app.rebuildBuildings(); app.save(); }),
       toggle('Bomen', s().trees, (v) => { s().trees = v; app.rebuildBuildings(); app.save(); }, app.osm?.green ? 'Uit hoog groen en lidar' : 'In bossen willekeurig geplaatst'),
       toggle('Wegen, water en groen', s().osm, (v) => { s().osm = v; app.paint(); app.save(); }),
-      hiddenCount > 0 && button(`${hiddenCount} verborgen ${hiddenCount === 1 ? 'gebouw' : 'gebouwen'} terugzetten`, () => app.restoreHidden(), 'quiet')),
+      hiddenCount > 0 && button(`${hiddenCount} verborgen ${hiddenCount === 1 ? 'gebouw' : 'gebouwen'} terugzetten`, () => app.restoreHidden(), 'quiet'),
+      hiddenTrees > 0 && button(`${hiddenTrees} verborgen ${hiddenTrees === 1 ? 'boom' : 'bomen'} terugzetten`, () => app.restoreHidden(true), 'quiet')),
     section('Geowebservices en kaartlagen', true,
       app.layers.length > 0 && h('ul', { class: 'layers' }, app.layers.map((l, i) => layerCard(l, i)).reverse()),
       !app.layers.length && h('p', { class: 'muted' }, 'Leg een WMS, WMTS, WFS, OGC API, ArcGIS-dienst of XYZ-kaart over het terrein.'),
@@ -286,7 +287,7 @@ function report(): typeof reportValue {
 }
 const facts = (rows: [string, string][]) => h('dl', { class: 'facts' }, rows.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
 
-const deselect = () => { app.selection = null; app.info = null; app.rebuildBuildings(); refresh(); };
+const deselect = () => { app.selection = app.tree = null; app.info = null; app.rebuildBuildings(); refresh(); };
 function selectionPanel(): Node[] {
   if (app.activeModel) return modelPanel();
   if (app.design.selected) return volumePanel(app);
@@ -298,10 +299,15 @@ function selectionPanel(): Node[] {
     numberField('Hoogte, m', b.height, 0.5, (v) => { app.setHeight(v); refresh(); }, 0.5),
     b.properties !== undefined && h('details', {}, h('summary', {}, 'Attributen'), facts(Object.entries(b.properties).filter(([, v]) => v !== null && v !== '').map(([k, v]) => [k, String(v)]))),
     h('div', { class: 'buttons' }, button('Verberg gebouw', () => app.hideSelected()), app.design.active ? button(`Slopen in ${app.design.active.name}`, () => { const { id } = b; app.selection = null; app.design.removeBuilding(id); }) : ''));
-  if (i) out.push(h('div', { class: 'row head' }, h('h2', {}, 'Punt'), !b && close()), facts([['Hoogte', `${nl(i.elevation, 2)} m`], ['Helling', `${nl(i.slope, 1)}°`], ['Lambert 72', `${nl(i.lambert[0])} / ${nl(i.lambert[1])}`], ['Lat, lon', `${i.lat.toFixed(5)}, ${i.lon.toFixed(5)}`]]),
+  const t = app.tree;
+  if (t) out.push(h('div', { class: 'row head' }, h('h2', {}, 'Boom'), close()),
+    h('p', { class: 'muted' }, t.measured === undefined ? (t.mapped ? 'OpenStreetMap · hoogte geschat' : 'Willekeurig geplaatst in een bos uit OpenStreetMap') : `Groenkaart 2024 · ${t.measured ? 'hoogte gemeten uit lidar (DHMV II, 2013-2015)' : 'hoogte geschat'}`),
+    facts([['Boomhoogte', `${nl(t.height, 1)} m`], ['Kruin in het model', `${nl((t.crown ?? t.height * 0.27) * 2, 1)} m breed`]]),
+    h('div', { class: 'buttons' }, button('Verberg boom', () => app.removeTree(false)), app.design.active ? button(`Rooien in ${app.design.active.name}`, () => app.removeTree(true)) : ''));
+  if (i) out.push(h('div', { class: 'row head' }, h('h2', {}, 'Punt'), !b && !t && close()), facts([['Hoogte', `${nl(i.elevation, 2)} m`], ['Helling', `${nl(i.slope, 1)}°`], ['Lambert 72', `${nl(i.lambert[0])} / ${nl(i.lambert[1])}`], ['Lat, lon', `${i.lat.toFixed(5)}, ${i.lon.toFixed(5)}`]]),
     app.basin ? h('div', {}, h('p', { class: 'muted' }, `Afstroomgebied binnen het kader: ${nl(app.basin.area / 1e4, 2)} ha.`), button('Afstroomgebied wissen', () => app.clearBasin(), 'quiet')) : button('Toon afstroomgebied', () => app.showBasin(), 'quiet'),
     ...i.layers.map((l) => h('div', { class: 'feature' }, h('strong', {}, l.title), h('pre', {}, l.text.slice(0, 4000)))), i.pending && h('p', { class: 'muted' }, 'Kaartlagen worden bevraagd…'));
-  if (!out.length) out.push(h('p', { class: 'muted' }, 'Klik op het model om een punt, gebouw of volume te bekijken.'));
+  if (!out.length) out.push(h('p', { class: 'muted' }, 'Klik op het model om een punt, gebouw, boom of volume te bekijken.'));
   return out.filter((x) => x !== false);
 }
 function areaReport(): Node[] {
