@@ -53,6 +53,8 @@ export interface LayerState {
   twin?: BuildingMesh;
 }
 interface StoredFile { name: string; data: string }
+/** Wacht even op iets dat meestal bijna klaar is, zodat het model niet twee keer na elkaar opgebouwd wordt. Geeft true als het op tijd was. */
+const soon = (p: Promise<unknown>, ms = 300): Promise<boolean> => Promise.race([p.then(() => true, () => true), new Promise<boolean>((r) => { setTimeout(() => r(false), ms); })]);
 interface ProjectFile {
   app: 'terreinmodel'; version: 1; settings: Settings; hidden: string[]; edits: Record<string, number>; layers: (LayerConfig & { features?: Feature[] })[];
   study?: { scope: Scope; parts: Part[] };
@@ -166,19 +168,21 @@ export class App {
     }
     this.save();
     this.busy++; this.changed();
+    const surface = inFlanders(s.lon, s.lat) && !this.surface
+      ? loadWcs(DHMV_DSM, this.frame, Math.min(1601, s.size + 1), signal).then((d) => { if (!signal.aborted) this.surface = d; }).catch((e) => { if (!signal.aborted) this.notify(`Oppervlaktemodel: ${message(e)} Gebouwhoogtes worden geschat.`); })
+      : Promise.resolve();
+    // Waren de gemeten hoogtes er al toen het model voor het eerst werd opgebouwd?
+    let measured = false;
     const elevation = this.loadElevation(signal).then((hf) => { this.raw = hf; }).catch((e) => {
       if (signal.aborted) return;
       this.raw = flatHeightfield(s.size);
       this.notify(`Hoogtedata: ${message(e)} Het terrein is vlak weergegeven.`, 'error');
-    }).then(() => { if (!signal.aborted) { this.ready = true; this.plant(); this.rebuildTerrain(); if (moved || !this.framed) { this.aim(); this.viewer.frameArea(s.size, this.height); this.framed = true; } const { landing } = this; this.landing = null; landing?.(); } });
-    const surface = inFlanders(s.lon, s.lat) && !this.surface
-      ? loadWcs(DHMV_DSM, this.frame, Math.min(1601, s.size + 1), signal).then((d) => { if (!signal.aborted) this.surface = d; }).catch((e) => { if (!signal.aborted) this.notify(`Oppervlaktemodel: ${message(e)} Gebouwhoogtes worden geschat.`); })
-      : Promise.resolve();
+    }).then(() => soon(surface)).then(() => { if (!signal.aborted) { measured = Boolean(this.surface); this.ready = true; this.plant(); this.rebuildTerrain(); if (moved || !this.framed) { this.aim(); this.viewer.frameArea(s.size, this.height); this.framed = true; } const { landing } = this; this.landing = null; landing?.(); } });
     // Het model wacht niet op OpenStreetMap: gebouwen, wegen en groen komen erbij zodra ze er zijn.
     if (s.osm || s.buildings || s.trees) void this.surroundings(signal); else this.osmState = 'idle';
-    await Promise.all([elevation, surface.then(async () => { await elevation; if (!signal.aborted) { this.heights.clear(); for (const l of this.layers) this.suggestHeight(l); this.plant(); this.rebuildBuildings(); } }), ...this.layers.map((l) => this.loadLayer(l))]);
+    await Promise.all([elevation, surface.then(async () => { await elevation; if (signal.aborted || (measured && !this.layers.length)) return; if (!measured) { this.heights.clear(); this.plant(); } for (const l of this.layers) this.suggestHeight(l); this.rebuildBuildings(); }), ...this.layers.map((l) => this.loadLayer(l))]);
     this.busy--;
-    if (!signal.aborted) { this.paint(); if (s.analysis === 'sun') void this.updateAnalysis(); this.changed(); if (s.era.on) void this.era.start(); } else this.changed();
+    if (!signal.aborted) { if (s.analysis === 'sun') void this.updateAnalysis(); this.changed(); if (s.era.on) void this.era.start(); } else this.changed();
   }
   private framed = false;
   /** Eenmalige afwerking zodra het terrein er staat, vooral de camerastand van een gedeeld beeld. */
@@ -242,7 +246,7 @@ export class App {
     const grbs = early ? Promise.resolve(early) : loadGrb(frame, s.fallbackHeight, signal);
     const greens = loadGreen(frame, signal).catch((e) => { if (!signal.aborted) console.warn('Groenkaart', message(e)); return null; });
     // Gebouwen en wegen staan er al terwijl het groen nog komt.
-    void grbs.then((d) => { if (!signal.aborted && d.buildings.length) this.adopt(d); }, () => {});
+    void grbs.then(async (d) => { if (await soon(greens)) return; if (!signal.aborted && d.buildings.length) this.adopt(d); }, () => {});
     let d: OsmData;
     try { d = await grbs; } catch (e) { if (!signal.aborted) console.warn('GRB', message(e)); return false; }
     const green = await greens;
@@ -405,6 +409,13 @@ export class App {
   }
   /** Bestaande gebouwen die nu in het model staan. */
   shownBuildings(): Building[] { return this.osmMesh.ranges.map((r) => r.building); }
+  /** Toont wat gekozen is. Enkel de kleuren wijzigen, dus de netten hoeven niet opnieuw opgebouwd. */
+  highlight(): void {
+    const id = this.selection?.building.id ?? null;
+    for (const m of [this.osmMesh, this.osmTwin, ...this.layers.flatMap((l) => [l.mesh, l.twin])]) m?.select(id);
+    this.treeMesh.select(this.tree); this.treeTwin.select(this.tree);
+    this.viewer.repaint();
+  }
   rebuildBuildings(): void {
     if (!this.ready) return;
     const color = THEMES[this.settings.theme].building;
@@ -754,7 +765,7 @@ export class App {
     this.overlayAbort = new AbortController();
     const { signal } = this.overlayAbort;
     const kind = this.settings.analysis;
-    if (!this.ready || kind === 'none') { this.overlay = null; this.paint(); this.changed(); return; }
+    if (!this.ready || kind === 'none') { if (this.overlay) { this.overlay = null; this.paint(); } this.changed(); return; }
     let n = this.hf.n, values: Float32Array;
     if (kind === 'sun') {
       this.busy++; this.changed();
@@ -821,12 +832,20 @@ export class App {
     return { share: wet / this.hf.data.length, buildings: this.buildingBases().filter((b) => b.base < level).length };
   }
 
-  report(): { min: number; max: number; slope: number; steep: number; buildings: number; footprint: number; volume: number; estimated: number; roads: number; trees: number; green: Green | null; ponding: number; sunrise: string; sunset: string } {
-    const slope = derive(this.hf, 'slope', this.hydrology);
-    let sum = 0, steep = 0, pond = 0;
+  /** Helling en berging hangen enkel van het terrein af; ze blijven bewaard zolang dat niet wijzigt. */
+  private readonly relief = new WeakMap<Heightfield, { slope: number; steep: number; ponding: number }>();
+  private reliefOf(hf: Heightfield): { slope: number; steep: number; ponding: number } {
+    let r = this.relief.get(hf);
+    if (r) return r;
+    const slope = derive(hf, 'slope', this.hydrology), cell = hf.step ** 2;
+    let sum = 0, steep = 0, ponding = 0;
     for (const v of slope) { sum += v; if (v > 10) steep++; }
-    const cell = this.hf.step ** 2;
-    for (const d of this.hydrology.depth) if (d > 0.05) pond += d * cell;
+    for (const d of this.hydrology.depth) if (d > 0.05) ponding += d * cell;
+    this.relief.set(hf, (r = { slope: sum / slope.length, steep: steep / slope.length, ponding }));
+    return r;
+  }
+  report(): { min: number; max: number; slope: number; steep: number; buildings: number; footprint: number; volume: number; estimated: number; roads: number; trees: number; green: Green | null; ponding: number; sunrise: string; sunset: string } {
+    const { slope, steep, ponding } = this.reliefOf(this.hf);
     let footprint = 0, volume = 0, estimated = 0;
     const list = [...this.osmMesh.ranges, ...this.layers.flatMap((l) => l.mesh?.ranges ?? [])].map((r) => r.building);
     for (const b of list) { const a = b.polygons.reduce((t, rings) => t + rings.reduce((q, ring, i) => q + (i ? -1 : 1) * ringArea(ring), 0), 0); footprint += a; volume += a * (b.height - b.minHeight); if (b.estimated) estimated++; }
@@ -836,7 +855,7 @@ export class App {
     const up: Date[] = [];
     for (let t = 0; t < 1440; t += 2) { const at = new Date(y, m - 1, d, 0, t); if (sunPosition(at, this.frame.lon, this.frame.lat).altitude > -0.0145) up.push(at); }
     const clock = (x?: Date) => (x ? x.toLocaleTimeString('nl-BE', { hour: '2-digit', minute: '2-digit' }) : '-');
-    return { min: this.hf.min, max: this.hf.max, slope: sum / slope.length, steep: steep / slope.length, buildings: list.length, footprint, volume, estimated, roads, trees: this.trees.length, green: this.osm?.green ?? null, ponding: pond, sunrise: clock(up[0]), sunset: clock(up[up.length - 1]) };
+    return { min: this.hf.min, max: this.hf.max, slope, steep, buildings: list.length, footprint, volume, estimated, roads, trees: this.trees.length, green: this.osm?.green ?? null, ponding, sunrise: clock(up[0]), sunset: clock(up[up.length - 1]) };
   }
 
   // Zicht -------------------------------------------------------------------
@@ -945,18 +964,18 @@ export class App {
     if (this.mode === 'tool') { if (hit) await this.design.click(hit); return; }
     if (this.mode === 'study') { if (hit) await this.screening.click(hit.point.x, hit.point.z); return; }
     this.tree = null;
-    if (!hit) { this.design.select(null); this.selection = null; this.info = null; if (this.activeModel) this.activate(null); this.rebuildBuildings(); this.changed(); return; }
+    if (!hit) { this.design.select(null); this.selection = null; this.info = null; if (this.activeModel) this.activate(null); this.highlight(); this.changed(); return; }
     const mesh = hit.object as Mesh;
     const model = this.models.find((m) => m.id === mesh.userData.modelId);
-    if (model) { this.info = null; this.activate(model); this.rebuildBuildings(); return; }
+    if (model) { this.info = null; this.activate(model); this.highlight(); return; }
     if (this.activeModel) this.activate(null);
     const volume = this.design.volumeOf(mesh);
-    if (volume) { this.design.select(volume); this.rebuildBuildings(); return; }
+    if (volume) { this.design.select(volume); this.highlight(); return; }
     this.design.select(null);
     const wood = [this.treeMesh, this.treeTwin].find((t) => t.mesh === mesh);
     if (wood) {
       this.selection = null; this.tree = wood.find(hit.faceIndex ?? -1);
-      this.rebuildBuildings();
+      this.highlight();
       await this.inspect(this.tree ? new Vector3(this.tree.x, hit.point.y, this.tree.z) : hit.point);
       return;
     }
@@ -964,7 +983,7 @@ export class App {
     const range = owner?.mesh?.find(hit.faceIndex ?? -1);
     this.selection = range ? { type: 'building', building: range.building, source: owner!.source || this.sourceOf(range.building) } : null;
     void this.address();
-    this.rebuildBuildings();
+    this.highlight();
     await this.inspect(hit.point);
   }
 

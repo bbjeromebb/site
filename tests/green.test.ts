@@ -99,9 +99,10 @@ describe('bomen verbergen', () => {
   });
   it('koppelt een driehoek aan de juiste boom', () => {
     const m = new TreeMesh(); m.update(trees, () => 0, '#00ff00', trees[2]);
-    const faces = m.mesh.geometry.getAttribute('position').count / 3;
+    const faces = m.mesh.geometry.index!.count / 3;
     expect([m.find(0), m.find(faces / 3), m.find(faces - 1), m.find(faces)]).toEqual([...trees, null]);
-    const c = m.mesh.geometry.getAttribute('color'); expect(c.getX(c.count - c.count / 3)).toBeGreaterThan(c.getY(c.count - c.count / 3));
+    const c = m.mesh.geometry.getAttribute('color'); const last = c.count - c.count / 3; expect(c.getX(last)).toBeGreaterThan(c.getY(last));
+    m.select(null); expect(c.getX(last)).toBeLessThan(c.getY(last)); m.select(trees[0]); expect(c.getX(0)).toBeGreaterThan(c.getY(0));
   });
   it('gaat mee in een gedeelde link', () => expect(readView({ v: 1, settings: { lat: 50.8, lon: 3.2, size: 500 }, pose: { kind: 'persp', position: [0, 100, 100], target: [0, 0, 0], zoom: 1 }, layers: [], hidden: ['boom/3.264512,50.824512'], edits: {}, design: {} })?.hidden).toEqual(['boom/3.264512,50.824512']));
 });

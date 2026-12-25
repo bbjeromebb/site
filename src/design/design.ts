@@ -172,7 +172,7 @@ export class Design {
     this.selected = q;
     const mesh = q && this.meshes.get(q.id);
     if (mesh) { this.app.selection = null; this.app.info = null; gizmo.attach(mesh); this.app.setGizmo('translate'); } else if (!this.app.activeModel) gizmo.detach();
-    this.tone(); this.app.viewer.invalidate(); this.app.refresh();
+    this.tone(); this.app.viewer.repaint(); this.app.refresh();
   }
   private tone(): void {
     for (const [id, m] of this.meshes) {
@@ -260,7 +260,7 @@ export class Design {
     t.points.push(p); t.hover = null;
     if (rule.exact && t.points.length >= rule.min) await this.finish(); else { this.drawDraft(); this.app.refresh(); }
   }
-  hover(hit: Intersection | null): void { if (!this.tool) return; this.tool.hover = hit && this.spot(hit); this.drawDraft(); this.app.viewer.invalidate(); this.onDraft?.(); }
+  hover(hit: Intersection | null): void { if (!this.tool) return; this.tool.hover = hit && this.spot(hit); this.drawDraft(); this.app.viewer.repaint(); this.onDraft?.(); }
 
   private shape(t: Tool, live: boolean): Ring {
     const p = [...t.points, ...(live && t.hover ? [t.hover] : [])].map((q): [number, number] => [q.x, q.z]);
@@ -310,8 +310,8 @@ export class Design {
   }
   private drawDraft(): void {
     const t = this.tool;
-    if (!t) { this.draft.set([], []); this.app.viewer.invalidate(); return; }
-    if (t.source) { this.draft.set(t.hover ? this.ghost(t.source, t.hover) : [], []); this.app.viewer.invalidate(); return; }
+    if (!t) { this.draft.set([], []); this.app.viewer.repaint(); return; }
+    if (t.source) { this.draft.set(t.hover ? this.ghost(t.source, t.hover) : [], []); this.app.viewer.repaint(); return; }
     const live = [...t.points, ...(t.hover ? [t.hover] : [])];
     let pts = live;
     if (t.kind === 'rectangle' && live.length === 3) pts = this.shape(t, true).map(([x, z]) => ({ x, z, up: 0 }));
@@ -321,7 +321,7 @@ export class Design {
     // Een kruisje per vast punt, op vaste schermgrootte.
     const marks = t.points.flatMap((p): Path[] => { const [x, y, z] = this.lifted(p), k = this.app.viewer.metresPerPixel(new Vector3(x, y, z)) * 6; return [{ points: [[x - k, y, z - k], [x + k, y, z + k]], color: '#ffffff' }, { points: [[x - k, y, z + k], [x + k, y, z - k]], color: '#ffffff' }]; });
     this.draft.set([path, ...marks], []);
-    this.app.viewer.invalidate();
+    this.app.viewer.repaint();
   }
 
   // Metingen en notities ----------------------------------------------------

@@ -288,7 +288,7 @@ function report(): typeof reportValue {
 }
 const facts = (rows: [string, string][]) => h('dl', { class: 'facts' }, rows.flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]));
 
-const deselect = () => { app.selection = app.tree = null; app.info = null; app.rebuildBuildings(); refresh(); };
+const deselect = () => { app.selection = app.tree = null; app.info = null; app.highlight(); refresh(); };
 function selectionPanel(): Node[] {
   if (app.activeModel) return modelPanel();
   if (app.design.selected) return volumePanel(app);
@@ -493,7 +493,7 @@ addEventListener('keydown', (e) => {
     return;
   }
   if (e.key === 'Escape' && app.screening.picking) { app.screening.togglePicking(); return; }
-  if (e.key === 'Escape' && (app.activeModel || app.selection || app.info || design.selected)) { design.select(null); app.activate(null); app.info = null; app.rebuildBuildings(); refresh(); }
+  if (e.key === 'Escape' && (app.activeModel || app.selection || app.info || design.selected)) { design.select(null); app.activate(null); app.info = null; app.highlight(); refresh(); }
   if (e.key === 'Delete') { if (app.activeModel) app.removeModel(app.activeModel); else if (design.selected) design.removeVolume(design.selected); else app.hideSelected(); }
 });
 

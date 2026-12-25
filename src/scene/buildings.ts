@@ -1,21 +1,43 @@
 import { BufferAttribute, BufferGeometry, Color, Mesh, MeshStandardMaterial, ShapeUtils, Vector2 } from 'three';
 import { pointInRing, type Building, type Ring } from '../data/osm';
+import { castParts, sphereOf, type Part } from './parts';
 
-export interface BuildingRange { building: Building; start: number; count: number; base: number }
+export interface BuildingRange extends Part { building: Building; base: number }
+const highlight = new Color('#e4572e');
 
 /** Eén samengevoegd net voor alle gebouwen; het bereik per gebouw blijft gekend voor selectie. */
 export class BuildingMesh {
   readonly mesh = new Mesh(new BufferGeometry(), new MeshStandardMaterial({ vertexColors: true, roughness: 0.95 }));
   ranges: BuildingRange[] = [];
+  private chosen: string | null = null;
+  private base = new Color();
+  private tints?: Map<string, string>;
 
   constructor(name: string) {
     this.mesh.name = name;
     this.mesh.castShadow = this.mesh.receiveShadow = true;
+    castParts(this.mesh, () => this.ranges);
+  }
+  private colorOf(id: string, on: boolean): Color {
+    if (on) return highlight;
+    const tint = this.tints?.get(id);
+    return tint ? this.base.clone().lerp(new Color(tint), 0.6) : this.base;
+  }
+  /** Kleurt het gekozen gebouw; de rest van het net blijft zoals het is. */
+  select(id: string | null): void {
+    const col = this.mesh.geometry.getAttribute('color') as BufferAttribute | undefined;
+    if (id === this.chosen || !col) return;
+    for (const r of this.ranges) if (r.building.id === id || r.building.id === this.chosen) {
+      const c = this.colorOf(r.building.id, r.building.id === id);
+      for (let i = r.start; i < r.start + r.count; i++) col.setXYZ(i, c.r, c.g, c.b);
+      col.addUpdateRange(r.start * 3, r.count * 3); col.needsUpdate = true;
+    }
+    this.chosen = id;
   }
 
   update(buildings: Building[], groundY: (x: number, z: number) => number, absoluteY: (elevation: number) => number, color: string, selected: string | null, tints?: Map<string, string>): void {
     const pos: number[] = [], col: number[] = [];
-    const base = new Color(color), highlight = new Color('#e4572e'), c = new Color(), tinted = new Color();
+    this.base.set(color); this.tints = tints; this.chosen = selected;
     this.ranges = [];
     for (const b of buildings) {
       const start = pos.length / 3;
@@ -25,16 +47,17 @@ export class BuildingMesh {
       const y0 = low + b.minHeight;
       const y1 = b.absoluteTop !== undefined ? Math.max(y0 + 0.5, absoluteY(b.absoluteTop)) : low + b.height;
       for (const rings of b.polygons) extrude(rings, b.minHeight > 0 ? y0 : y0 - 0.5, y1, pos, b.minHeight > 0);
-      const tint = tints?.get(b.id);
-      c.copy(b.id === selected ? highlight : base);
-      if (tint && b.id !== selected) c.lerp(tinted.set(tint), 0.6);
-      for (let i = start; i < pos.length / 3; i++) col.push(c.r, c.g, c.b);
-      this.ranges.push({ building: b, start, count: pos.length / 3 - start, base: low });
+      const c = this.colorOf(b.id, b.id === selected), box: Part['box'] = [Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity];
+      for (let i = start * 3; i < pos.length; i += 3) {
+        col.push(c.r, c.g, c.b);
+        for (let k = 0; k < 3; k++) { const v = pos[i + k]; if (v < box[k]) box[k] = v; if (v > box[k + 3]) box[k + 3] = v; }
+      }
+      if (pos.length / 3 > start) this.ranges.push({ building: b, start, count: pos.length / 3 - start, base: low, box });
     }
     const g = new BufferGeometry();
     g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
     g.setAttribute('color', new BufferAttribute(new Float32Array(col), 3));
-    g.computeVertexNormals();
+    g.computeVertexNormals(); g.boundingSphere = sphereOf(this.ranges);
     this.mesh.geometry.dispose();
     this.mesh.geometry = g;
     this.mesh.visible = pos.length > 0;

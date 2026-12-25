@@ -1,5 +1,6 @@
 import { BufferAttribute, BufferGeometry, Color, IcosahedronGeometry, Mesh, MeshStandardMaterial, CylinderGeometry } from 'three';
 import { pointInRing, type OsmData } from '../data/osm';
+import { castParts, sphereOf, type Part } from './parts';
 
 export const MAX = 6000;
 /** Vaste toevalsreeks, zodat bomen bij elke opbouw op dezelfde plaats staan. */
@@ -57,39 +58,67 @@ export function treesAt(trees: Tree[], ids: Iterable<string>, toScene: (lon: num
   return out;
 }
 
-const crown = new IcosahedronGeometry(1, 1).getAttribute('position').array;
-const trunk = new CylinderGeometry(0.02, 0.03, 0.4, 5, 1, true).toNonIndexed().getAttribute('position').array;
-
-const PER = (crown.length + trunk.length) / 3;
+/** Net van een boom met gedeelde hoekpunten: de kruin als bol met straal 1 en de stam. De vlakke tint komt uit het materiaal. */
+function shape(g: BufferGeometry): { points: number[]; faces: number[] } {
+  const pos = g.getAttribute('position'), idx = g.index, points: number[] = [], faces: number[] = [], seen = new Map<string, number>();
+  for (let i = 0; i < (idx?.count ?? pos.count); i++) {
+    const k = idx ? idx.getX(i) : i, p = [pos.getX(k), pos.getY(k), pos.getZ(k)], key = p.map((v) => v.toFixed(5)).join();
+    let n = seen.get(key);
+    if (n === undefined) { n = seen.size; seen.set(key, n); points.push(...p); }
+    faces.push(n);
+  }
+  return { points, faces };
+}
+const crown = shape(new IcosahedronGeometry(1, 1)), trunk = shape(new CylinderGeometry(0.02, 0.03, 0.4, 5, 1, true));
+const TOP = crown.points.length / 3, POINTS = TOP + trunk.points.length / 3, FACES = [...crown.faces, ...trunk.faces.map((k) => k + TOP)];
+const wood = new Color('#8b7560'), marked = new Color('#e4572e');
 
 export class TreeMesh {
   private shown: Tree[] = [];
+  private parts: Part[] = [];
+  private leaf = new Color();
+  private chosen = -1;
   readonly mesh = new Mesh(new BufferGeometry(), new MeshStandardMaterial({ vertexColors: true, roughness: 1, flatShading: true }));
-  constructor() { this.mesh.name = 'bomen'; this.mesh.castShadow = this.mesh.receiveShadow = true; }
+  constructor() { this.mesh.name = 'bomen'; this.mesh.castShadow = this.mesh.receiveShadow = true; castParts(this.mesh, () => this.parts); }
 
   /** De boom achter een driehoek van het geheel. */
-  find(face: number): Tree | null { return this.shown[Math.floor((face * 3) / PER)] ?? null; }
+  find(face: number): Tree | null { return this.shown[Math.floor((face * 3) / FACES.length)] ?? null; }
+  /** Kleurt de gekozen boom; de rest van het net blijft zoals het is. */
+  select(tree: Tree | null): void {
+    const i = tree ? this.shown.indexOf(tree) : -1, col = this.mesh.geometry.getAttribute('color') as BufferAttribute | undefined;
+    if (i === this.chosen || !col) return;
+    for (const k of [this.chosen, i]) if (k >= 0) { this.tint(col.array as Float32Array, k, k === i); col.addUpdateRange(k * POINTS * 3, TOP * 3); }
+    col.needsUpdate = true; this.chosen = i;
+  }
+  private tint(col: Float32Array, i: number, on: boolean): void {
+    const c = on ? marked : this.leaf, shade = on ? 1 : 0.88 + ((i * 37) % 25) / 100;
+    for (let p = i * POINTS * 3, end = p + TOP * 3; p < end; p += 3) { col[p] = c.r * shade; col[p + 1] = c.g * shade; col[p + 2] = c.b * shade; }
+  }
   update(trees: Tree[], y: (x: number, z: number) => number, color: string, selected: Tree | null = null): void {
-    this.shown = trees;
-    const pos = new Float32Array(trees.length * PER * 3), col = new Float32Array(pos.length);
-    const leaf = new Color(color), wood = new Color('#8b7560'), marked = new Color('#e4572e'), c = new Color();
-    let p = 0;
-    trees.forEach((t, i) => {
-      const g = y(t.x, t.z), w = t.crown ?? t.height * 0.27, shade = 0.88 + ((i * 37) % 25) / 100;
-      if (t === selected) c.copy(marked); else c.copy(leaf).multiplyScalar(shade);
-      for (let k = 0; k < crown.length; k += 3, p += 3) {
-        pos[p] = t.x + crown[k] * w; pos[p + 1] = g + t.height * 0.64 + crown[k + 1] * t.height * 0.36; pos[p + 2] = t.z + crown[k + 2] * w;
-        col[p] = c.r; col[p + 1] = c.g; col[p + 2] = c.b;
+    this.shown = trees; this.leaf.set(color); this.chosen = selected ? trees.indexOf(selected) : -1;
+    const size = trees.length * POINTS * 3, pos = new Float32Array(size), nor = new Float32Array(size), col = new Float32Array(size), idx = new Uint32Array(trees.length * FACES.length);
+    let p = 0, q = 0;
+    this.parts = trees.map((t, i) => {
+      const g = y(t.x, t.z), w = t.crown ?? t.height * 0.27, h = t.height * 0.36, first = i * POINTS;
+      this.tint(col, i, i === this.chosen);
+      for (let k = 0; k < crown.points.length; k += 3, p += 3) {
+        const [a, b, c] = [crown.points[k], crown.points[k + 1], crown.points[k + 2]];
+        pos[p] = t.x + a * w; pos[p + 1] = g + t.height * 0.64 + b * h; pos[p + 2] = t.z + c * w;
+        const l = Math.hypot(a / w, b / h, c / w); nor[p] = a / w / l; nor[p + 1] = b / h / l; nor[p + 2] = c / w / l;
       }
-      for (let k = 0; k < trunk.length; k += 3, p += 3) {
-        pos[p] = t.x + trunk[k] * t.height; pos[p + 1] = g + (trunk[k + 1] + 0.18) * t.height; pos[p + 2] = t.z + trunk[k + 2] * t.height;
+      for (let k = 0; k < trunk.points.length; k += 3, p += 3) {
+        const [a, b, c] = [trunk.points[k], trunk.points[k + 1], trunk.points[k + 2]], l = Math.hypot(a, c);
+        pos[p] = t.x + a * t.height; pos[p + 1] = g + (b + 0.18) * t.height; pos[p + 2] = t.z + c * t.height;
+        nor[p] = a / l; nor[p + 2] = c / l;
         col[p] = wood.r; col[p + 1] = wood.g; col[p + 2] = wood.b;
       }
+      const start = q, r = Math.max(w, t.height * 0.03);
+      for (const f of FACES) idx[q++] = first + f;
+      return { start, count: FACES.length, box: [t.x - r, g - t.height * 0.02, t.z - r, t.x + r, g + t.height, t.z + r] };
     });
     const g = new BufferGeometry();
-    g.setAttribute('position', new BufferAttribute(pos, 3));
-    g.setAttribute('color', new BufferAttribute(col, 3));
-    g.computeVertexNormals();
+    g.setAttribute('position', new BufferAttribute(pos, 3)); g.setAttribute('normal', new BufferAttribute(nor, 3)); g.setAttribute('color', new BufferAttribute(col, 3));
+    g.setIndex(new BufferAttribute(idx, 1)); g.boundingSphere = sphereOf(this.parts);
     this.mesh.geometry.dispose(); this.mesh.geometry = g;
     this.mesh.visible = trees.length > 0;
   }

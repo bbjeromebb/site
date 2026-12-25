@@ -44,12 +44,15 @@ export class Viewer {
   private readonly sky = new HemisphereLight('#dfe9f2', '#b9ad98', 1.3);
   private readonly ray = new Raycaster();
   private dirty = true;
+  private shade = true;
   onClick: ((e: PointerEvent) => void) | null = null;
 
   constructor(readonly container: HTMLElement) {
     this.renderer = new WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = PCFShadowMap;
+    // De schaduw volgt de zon en het model, niet de camera: ze wordt enkel hertekend als invalidate dat vraagt.
+    this.renderer.shadowMap.autoUpdate = false;
     this.renderer.toneMapping = NeutralToneMapping;
     this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio));
     const canvas = this.renderer.domElement;
@@ -67,10 +70,11 @@ export class Viewer {
     this.controls = new MapControls(this.camera, canvas);
     this.controls.enableDamping = true; this.controls.dampingFactor = 0.12;
     this.controls.maxPolarAngle = Math.PI / 2 - 0.02;
-    this.controls.addEventListener('change', () => this.invalidate());
+    this.controls.addEventListener('change', () => this.repaint());
     this.gizmo = new TransformControls(this.camera, canvas);
     this.gizmo.setSize(0.8);
-    this.gizmo.addEventListener('change', () => this.invalidate());
+    this.gizmo.addEventListener('change', () => this.repaint());
+    this.gizmo.addEventListener('objectChange', () => this.invalidate());
     this.gizmo.addEventListener('dragging-changed', (e) => { this.controls.enabled = !e.value; });
     this.scene.add(this.gizmo.getHelper());
 
@@ -128,7 +132,7 @@ export class Viewer {
     this.controls.target.fromArray(p.target); this.camera.position.fromArray(p.position);
     this.span = p.span; this.ortho.zoom = p.zoom; this.framed = p.aspect ?? null;
     this.project(this.persp.aspect);
-    this.controls.update(); this.invalidate();
+    this.controls.update(); this.repaint();
   }
   private advance(dt: number): void {
     const f = this.flight;
@@ -147,11 +151,14 @@ export class Viewer {
   private draw(): void {
     const r = this.renderer;
     this.onFrame?.();
+    r.shadowMap.needsUpdate = this.shade || this.split !== null; this.shade = false;
     if (this.split === null) { this.onSide?.('left'); r.render(this.scene, this.camera); }
     else {
       const { x: w, y: h } = r.getSize(new Vector2()), x = Math.round(w * this.split);
       r.setScissorTest(true);
       r.setScissor(0, 0, x, h); this.onSide?.('left'); r.render(this.scene, this.camera);
+      // Rechts kunnen andere gebouwen staan, dus ook een andere schaduw. Daarna klopt ze niet meer voor één beeld.
+      r.shadowMap.needsUpdate = this.shade = true;
       r.setScissor(x, 0, w - x, h); this.onSide?.('right'); r.render(this.scene, this.camera);
       r.setScissorTest(false);
     }
@@ -163,7 +170,10 @@ export class Viewer {
     return this.split !== null && (e.clientX - r.left) / r.width > this.split ? 'right' : 'left';
   }
 
-  invalidate(): void { this.dirty = true; }
+  /** Tekent opnieuw, met de schaduw erbij: na een wijziging aan zon, terrein, gebouwen of bomen. */
+  invalidate(): void { this.dirty = this.shade = true; }
+  /** Tekent opnieuw met de bestaande schaduw: na een wijziging aan camera, kleuren of lijnen. */
+  repaint(): void { this.dirty = true; }
   setBackground(color: string): void { this.scene.background = new Color(color); this.invalidate(); }
 
   private resize(): void {
@@ -171,7 +181,7 @@ export class Viewer {
     if (!w || !h) return;
     this.project(w / h);
     this.renderer.setSize(w, h);
-    this.invalidate();
+    this.repaint();
   }
 
   private project(aspect: number): void {
@@ -230,7 +240,7 @@ export class Viewer {
   /** Verticale snede: alles tussen de kijker en de lijn wordt weggesneden. */
   setSection(s: Section | null): void {
     this.renderer.clippingPlanes = s ? [new Plane(new Vector3(s.look[0], 0, s.look[1]), -(s.mid[0] * s.look[0] + s.mid[1] * s.look[1]))] : [];
-    this.invalidate();
+    this.repaint();
   }
 
   setSun(azimuth: number, altitude: number, size: number, height: number): void {
@@ -268,7 +278,7 @@ export class Viewer {
     this.draw();
     return new Promise((resolve, reject) => this.renderer.domElement.toBlob((b) => {
       helper.visible = shown;
-      this.renderer.setPixelRatio(ratio); this.renderer.setSize(size.x, size.y); this.invalidate();
+      this.renderer.setPixelRatio(ratio); this.renderer.setSize(size.x, size.y); this.repaint();
       if (b) resolve(b); else reject(new Error('De afbeelding kan niet gemaakt worden.'));
     }, 'image/png'));
   }

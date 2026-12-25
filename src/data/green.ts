@@ -1,7 +1,7 @@
 import type { Frame } from '../geo/frame';
 import { fetchChecked, withParams } from '../services/http';
 import type { Tree } from '../scene/trees';
-import { pointInRing, type Building, type OsmData } from './osm';
+import { crossings, inRow, type Building, type OsmData } from './osm';
 
 /** Groenkaart Vlaanderen 2024: raster van 1 m uit de zomerluchtfoto's. Hoog groen is hoger dan 3 m. */
 export const GREEN_SOURCE = 'Groenkaart Vlaanderen 2024, Agentschap voor Natuur en Bos';
@@ -45,17 +45,25 @@ export async function loadGreen(frame: Frame, signal?: AbortSignal): Promise<Gre
 }
 
 /** Cellen waar een gebouw staat, met een rand van een cel: daar meet het oppervlaktemodel het dak en niet de boom. */
+const masks = new WeakMap<Building[], { of: Green; mask: Uint8Array }>();
 function built(g: Green, buildings: Building[]): Uint8Array {
+  const kept = masks.get(buildings);
+  if (kept?.of === g) return kept.mask;
   const { n, size } = g, mask = new Uint8Array(n * n), step = size / n;
   for (const b of buildings) for (const [outer, ...holes] of b.polygons) {
     const xs = outer.map((p) => p[0]), zs = outer.map((p) => p[1]);
     const cell = (v: number) => Math.min(n - 1, Math.max(0, Math.floor((v / size + 0.5) * n)));
-    for (let j = cell(Math.min(...zs)); j <= cell(Math.max(...zs)); j++) for (let i = cell(Math.min(...xs)); i <= cell(Math.max(...xs)); i++) {
-      const x = (i + 0.5) * step - size / 2, z = (j + 0.5) * step - size / 2;
-      if (!pointInRing(x, z, outer) || holes.some((r) => pointInRing(x, z, r))) continue;
-      for (let q = Math.max(0, j - 1); q <= Math.min(n - 1, j + 1); q++) for (let p = Math.max(0, i - 1); p <= Math.min(n - 1, i + 1); p++) mask[q * n + p] = 1;
+    const i0 = cell(Math.min(...xs)), i1 = cell(Math.max(...xs));
+    for (let j = cell(Math.min(...zs)), j1 = cell(Math.max(...zs)); j <= j1; j++) {
+      const z = (j + 0.5) * step - size / 2, row = crossings(z, outer), gaps = holes.map((r) => crossings(z, r));
+      for (let i = i0; i <= i1; i++) {
+        const x = (i + 0.5) * step - size / 2;
+        if (!inRow(x, row) || gaps.some((r) => inRow(x, r))) continue;
+        for (let q = Math.max(0, j - 1); q <= Math.min(n - 1, j + 1); q++) for (let p = Math.max(0, i - 1); p <= Math.min(n - 1, i + 1); p++) mask[q * n + p] = 1;
+      }
     }
   }
+  masks.set(buildings, { of: g, mask });
   return mask;
 }
 

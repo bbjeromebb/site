@@ -71,6 +71,17 @@ export function pointInRing(x: number, z: number, ring: Ring): boolean {
   }
   return inside;
 }
+/** Punten waar een ring de lijn op hoogte z kruist. Wie een hele rij punten test, hoeft de ring zo maar een keer te doorlopen. */
+export function crossings(z: number, ring: Ring): number[] {
+  const out: number[] = [];
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, zi] = ring[i], [xj, zj] = ring[j];
+    if (zi > z !== zj > z) out.push(((xj - xi) * (z - zi)) / (zj - zi) + xi);
+  }
+  return out;
+}
+/** Zelfde uitkomst als pointInRing, uit de kruispunten van de rij. */
+export function inRow(x: number, row: number[]): boolean { let inside = false; for (const c of row) if (x < c) inside = !inside; return inside; }
 
 /**
  * Meet de gebouwhoogte als het 90e percentiel van (oppervlak - maaiveld) binnen de contour.
@@ -83,9 +94,12 @@ export function measureHeight(polygons: Ring[][], surface: Heightfield, ground: 
     let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity;
     for (const [x, z] of outer) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
     const cell = (v: number) => (v / size + 0.5) * (n - 1);
-    for (let j = Math.max(0, Math.ceil(cell(z0))); j <= Math.min(n - 1, Math.floor(cell(z1))); j++) for (let i = Math.max(0, Math.ceil(cell(x0))); i <= Math.min(n - 1, Math.floor(cell(x1))); i++) {
-      const x = i * step - size / 2, z = j * step - size / 2;
-      if (pointInRing(x, z, outer) && !holes.some((h) => pointInRing(x, z, h))) values.push(surface.data[j * n + i] - ground.sample(x, z));
+    for (let j = Math.max(0, Math.ceil(cell(z0))); j <= Math.min(n - 1, Math.floor(cell(z1))); j++) {
+      const z = j * step - size / 2, row = crossings(z, outer), gaps = holes.map((h) => crossings(z, h));
+      for (let i = Math.max(0, Math.ceil(cell(x0))); i <= Math.min(n - 1, Math.floor(cell(x1))); i++) {
+        const x = i * step - size / 2;
+        if (inRow(x, row) && !gaps.some((h) => inRow(x, h))) values.push(surface.data[j * n + i] - ground.sample(x, z));
+      }
     }
     // Zeer kleine gebouwen vallen soms tussen de rasterpunten.
     if (!values.length && Math.abs(x0 + x1) < size && Math.abs(z0 + z1) < size) { const x = (x0 + x1) / 2, z = (z0 + z1) / 2; values.push(surface.sample(x, z) - ground.sample(x, z)); }

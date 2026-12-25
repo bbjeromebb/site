@@ -121,20 +121,27 @@ export class Drape {
     return parts;
   }
 
+  private readonly grounds = new WeakMap<Heightfield, { key: string; canvas: HTMLCanvasElement }>();
   private ground(ctx: CanvasRenderingContext2D, hf: Heightfield, theme: DrapeTheme): void {
+    const key = theme.low + theme.high, kept = this.grounds.get(hf), canvas = kept?.key === key ? kept.canvas : this.tinted(hf, theme);
+    this.grounds.set(hf, { key, canvas });
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(canvas, 0, 0, ctx.canvas.width, ctx.canvas.height);
+  }
+  /** Hoogte als kleur, een beeldpunt per hoogtepunt. */
+  private tinted(hf: Heightfield, theme: DrapeTheme): HTMLCanvasElement {
     const { n } = hf;
     const c = document.createElement('canvas');
     c.width = c.height = n;
     const g = c.getContext('2d')!;
     const img = g.createImageData(n, n);
-    const range = Math.max(hf.max - hf.min, 2);
-    for (let k = 0; k < n * n; k++) {
-      const [r, gr, b] = mix(theme.low, theme.high, Math.min(1, (hf.data[k] - hf.min) / range));
-      img.data[k * 4] = r; img.data[k * 4 + 1] = gr; img.data[k * 4 + 2] = b; img.data[k * 4 + 3] = 255;
+    const range = Math.max(hf.max - hf.min, 2), [r0, g0, b0] = mix(theme.low, theme.high, 0), [r1, g1, b1] = mix(theme.low, theme.high, 1), px = img.data;
+    for (let k = 0, q = 0; k < n * n; k++, q += 4) {
+      const t = Math.min(1, (hf.data[k] - hf.min) / range);
+      px[q] = r0 + (r1 - r0) * t; px[q + 1] = g0 + (g1 - g0) * t; px[q + 2] = b0 + (b1 - b0) * t; px[q + 3] = 255;
     }
     g.putImageData(img, 0, 0);
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(c, 0, 0, ctx.canvas.width, ctx.canvas.height);
+    return c;
   }
 
   private feature(ctx: CanvasRenderingContext2D, g: Geometry, config: LayerConfig, p: (c: Position) => [number, number], k: number): void {

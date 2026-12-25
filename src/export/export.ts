@@ -12,7 +12,14 @@ export function download(data: Blob, name: string): void {
 
 export async function toGlb(content: Object3D): Promise<Blob> {
   const { GLTFExporter } = await import('three/examples/jsm/exporters/GLTFExporter.js');
-  const out = await new GLTFExporter().parseAsync(content, { binary: true, onlyVisible: true, maxTextureSize: 4096 });
+  // Een vlakke tint bestaat niet in GLB: die netten gaan mee met losse driehoeken en hun eigen normalen.
+  const swapped: [Mesh, BufferGeometry][] = [];
+  content.traverseVisible((o) => {
+    const m = o as Mesh;
+    if (m.isMesh && m.geometry.index && (m.material as MeshStandardMaterial).flatShading) { swapped.push([m, m.geometry]); m.geometry = m.geometry.toNonIndexed(); m.geometry.computeVertexNormals(); }
+  });
+  let out: ArrayBuffer | object;
+  try { out = await new GLTFExporter().parseAsync(content, { binary: true, onlyVisible: true, maxTextureSize: 4096 }); } finally { for (const [m, g] of swapped) { m.geometry.dispose(); m.geometry = g; } }
   return new Blob([out as ArrayBuffer], { type: 'model/gltf-binary' });
 }
 
